@@ -22,6 +22,11 @@ def _dsn(url: str) -> str:
     return url.replace("postgresql+psycopg://", "postgresql://", 1)
 
 
+def _first_line(exc: Exception, default: str) -> str:
+    lines = str(exc).splitlines()
+    return lines[0] if lines and lines[0] else default
+
+
 class Executor:
     def __init__(
         self,
@@ -33,6 +38,8 @@ class Executor:
         self._dsn = _dsn(url)
         self.row_limit = int(row_limit)
         self.timeout_ms = int(timeout_ms)
+        if self.row_limit < 1 or self.timeout_ms < 1:
+            raise ValueError("row_limit and timeout_ms must be >= 1")
         self.max_cost = float(max_cost)
 
     def run(self, sql: str) -> QueryResult:
@@ -60,8 +67,8 @@ class Executor:
         except psycopg.errors.QueryCanceled as exc:
             raise ExecutionError("timeout", f"query exceeded {self.timeout_ms} ms") from exc
         except psycopg.errors.InsufficientPrivilege as exc:
-            raise ExecutionError("permission", str(exc).splitlines()[0]) from exc
+            raise ExecutionError("permission", _first_line(exc, "permission denied")) from exc
         except psycopg.Error as exc:  # includes OperationalError (connection failures)
-            raise ExecutionError("database", str(exc).splitlines()[0] or "database error") from exc
+            raise ExecutionError("database", _first_line(exc, "database error")) from exc
         truncated = len(rows) > self.row_limit
         return QueryResult(columns, rows[: self.row_limit], truncated)

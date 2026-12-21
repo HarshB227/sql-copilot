@@ -37,8 +37,11 @@ def test_cost_guard_blocks_expensive_plans_before_running(mini_db):
 
 
 def test_writes_fail_even_if_the_validator_were_bypassed(mini_db):
-    with pytest.raises(ExecutionError):
+    # Privilege denial itself is also covered by the role tests in test_transform.py.
+    with pytest.raises(ExecutionError) as err:
         make().run("DELETE FROM fact_invoice_line")
+    assert err.value.category == "permission"
+    assert "permission denied" in err.value.message
     assert make().run("SELECT COUNT(*) FROM fact_invoice_line").rows == [(8,)]
 
 
@@ -55,11 +58,15 @@ def test_percent_signs_in_sql_are_not_treated_as_placeholders(mini_db):
 
 def test_the_session_cannot_stay_writable(mini_db):
     # The server itself rejects flipping the read-only flag mid-transaction...
-    with pytest.raises(ExecutionError):
+    with pytest.raises(ExecutionError) as flip:
         make().run("SELECT set_config('transaction_read_only', 'off', true), 1")
+    assert flip.value.category == "database"
+    assert "read-write" in flip.value.message
     # ...and even after that attempt, a write still fails on privileges.
-    with pytest.raises(ExecutionError):
+    with pytest.raises(ExecutionError) as err:
         make().run("DELETE FROM dim_product")
+    assert err.value.category == "permission"
+    assert "permission denied" in err.value.message
     assert make().run("SELECT COUNT(*) FROM dim_product").rows[0][0] > 0
 
 
@@ -69,3 +76,10 @@ def test_connection_failure_is_an_execution_error(mini_db):
         bad.run("SELECT 1")
     assert err.value.category == "database"
     assert not isinstance(err.value, psycopg.Error)
+    assert "wrong" not in err.value.message
+
+
+@pytest.mark.parametrize("kwargs", [{"row_limit": 0}, {"timeout_ms": 0}])
+def test_invalid_limits_are_rejected(kwargs):
+    with pytest.raises(ValueError):
+        make(**kwargs)
