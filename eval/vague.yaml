@@ -1,0 +1,10 @@
+- {id: vague-01, question: "How are sales doing?"}
+- {id: vague-02, question: "Show me the best ones."}
+- {id: vague-03, question: "What about last time?"}
+- {id: vague-04, question: "Give me the numbers."}
+- {id: vague-05, question: "Which customers matter most?"}
+- {id: vague-06, question: "Is it going up?"}
+- {id: vague-07, question: "How did we do compared to before?"}
+- {id: vague-08, question: "What are the top ones this period?"}
+- {id: vague-09, question: "Tell me about the big orders."}
+- {id: vague-10, question: "How is the business?"}
