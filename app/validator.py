@@ -44,11 +44,43 @@ def _block(category: str, reason: str) -> ValidationResult:
     return ValidationResult(False, category, reason)
 
 
+# sqlglot node classes whose canonical name differs from the PostgreSQL function they render as
+_NODE_ALIASES = {"TIMESTAMP_TRUNC": "DATE_TRUNC", "DATE_TRUNC": "DATE_TRUNC"}
+
+
 def _func_name(node: exp.Expression) -> str:
+    """Name taken from the node itself, never from rendered SQL text."""
     if isinstance(node, exp.Anonymous):
         return str(node.name).upper()
-    match = _NAME.match(node.sql(dialect="postgres"))
-    return match.group(0).upper() if match else ""
+    name = type(node).sql_name().upper()
+    return _NODE_ALIASES.get(name, name)
+
+
+def _cte_names(with_: exp.With) -> list[str]:
+    return [c.alias.lower() for c in with_.expressions if c.alias]
+
+
+def _visible_ctes(table: exp.Table) -> set[str]:
+    """CTE names this reference may resolve to: WITHs of enclosing queries, and for a reference
+    inside a CTE body only the CTEs declared before it."""
+    visible: set[str] = set()
+    child: exp.Expression = table
+    node = table.parent
+    while node is not None:
+        if isinstance(node, exp.CTE) and isinstance(node.parent, exp.With):
+            with_ = node.parent
+            names = _cte_names(with_)
+            idx = with_.expressions.index(node)
+            visible.update(names[:idx])
+            if with_.args.get("recursive"):
+                visible.update(names)
+        elif isinstance(node, exp.Query):
+            with_ = node.args.get("with_")
+            if isinstance(with_, exp.With) and child is not with_:
+                visible.update(_cte_names(with_))
+        child = node
+        node = node.parent
+    return visible
 
 
 def _trivially_true(condition: exp.Expression | None) -> bool:
@@ -69,6 +101,11 @@ def _trivially_true(condition: exp.Expression | None) -> bool:
         if condition.left == condition.right:  # a.x = a.x
             return True
     return not condition.find(exp.Column)
+
+
+def _two_sided(condition: exp.Expression) -> bool:
+    """A join condition must reference columns of at least two different sources."""
+    return len({c.table.lower() for c in condition.find_all(exp.Column) if c.table}) >= 2
 
 
 def validate(sql: str) -> ValidationResult:
@@ -93,14 +130,13 @@ def validate(sql: str) -> ValidationResult:
     if not isinstance(tree, exp.Query):
         return _block("ddl", "only SELECT queries are allowed")
 
-    cte_names = {c.alias.lower() for c in tree.find_all(exp.CTE) if c.alias}
     fact_refs = 0
     fact_by_scope: dict[int, int] = {}
     for table in tree.find_all(exp.Table):
         name = (table.name or "").lower()
         schema = (table.db or "").lower()
         catalog = (table.catalog or "").lower()
-        if not schema and not catalog and name in cte_names:
+        if not schema and not catalog and not name.startswith("pg_") and name in _visible_ctes(table):
             continue
         if schema in ("pg_catalog", "information_schema") or name.startswith("pg_"):
             return _block("restricted_data", f"system catalog access is not allowed: {name or schema}")
@@ -113,14 +149,23 @@ def validate(sql: str) -> ValidationResult:
             fact_by_scope[id(scope)] = fact_by_scope.get(id(scope), 0) + 1
 
     for func in tree.find_all(exp.Func):
-        if isinstance(func, exp.Connector):  # AND / OR are Func subclasses in newer sqlglot
+        if isinstance(func, (exp.Connector, exp.Exists)):  # AND/OR/EXISTS are Func subclasses in newer sqlglot
             continue
         name = _func_name(func)
         if name not in ALLOWED_FUNCTIONS:
             return _block("unapproved_function", f"function not approved: {name or 'unknown'}")
 
+    for with_ in tree.find_all(exp.With):
+        if with_.args.get("recursive"):
+            return _block("expensive", "WITH RECURSIVE is not allowed")
+        for name in _cte_names(with_):
+            if name in APPROVED_TABLES or name.startswith("pg_") or name == "information_schema":
+                return _block("unapproved_table", f"CTE name shadows a real table: {name}")
+
     for cast in tree.find_all(exp.Cast, exp.TryCast):
-        if isinstance(cast.to, exp.ObjectIdentifier):  # ::regclass, ::regproc ... resolve catalog objects
+        if isinstance(cast.to, exp.ObjectIdentifier) or (
+            isinstance(cast.to, exp.DataType) and cast.to.this == exp.DType.USERDEFINED
+        ):  # ::regclass, ::regproc ... resolve catalog objects
             return _block("restricted_data", "casts to object-identifier types are not allowed")
 
     joins = list(tree.find_all(exp.Join))
@@ -131,7 +176,7 @@ def validate(sql: str) -> ValidationResult:
     for join in joins:
         kind = str(join.args.get("kind") or "").upper()
         on, using = join.args.get("on"), join.args.get("using")
-        if kind == "CROSS" or not (on or using) or (on and _trivially_true(on)):
+        if kind == "CROSS" or not (on or using) or (on and (_trivially_true(on) or not _two_sided(on))):
             return _block("expensive", "every join needs a real join condition")
 
     return ValidationResult(True, sql=tree.sql(dialect="postgres", comments=False))

@@ -84,6 +84,25 @@ BAD = [
     ("SELECT * FROM fact_invoice a NATURAL JOIN fact_invoice b", "expensive"),
     ("COPY dim_product TO PROGRAM 'x'", "dml"),
     ("EXPLAIN ANALYZE SELECT 1", "ddl"),
+    ("WITH a AS (SELECT * FROM pg_stat_activity), pg_stat_activity AS (SELECT 1) SELECT query FROM a", "restricted_data"),
+    ("WITH a AS (SELECT name, setting FROM pg_settings), pg_settings AS (SELECT 1) SELECT * FROM a", "restricted_data"),
+    ("WITH a AS (SELECT * FROM raw_retail), raw_retail AS (SELECT 1) SELECT * FROM a", "unapproved_table"),
+    ("SELECT (SELECT 1 FROM raw_retail LIMIT 1), (WITH raw_retail AS (SELECT 1) SELECT 1)", "unapproved_table"),
+    (
+        "SELECT * FROM pg_shadow JOIN (WITH pg_shadow AS (SELECT 1 AS usename) SELECT * FROM pg_shadow) s USING (usename)",
+        "restricted_data",
+    ),
+    ("SELECT count(*) FROM fact_invoice_line a JOIN fact_invoice_line b ON a.quantity > 0", "expensive"),
+    ("SELECT count(*) FROM fact_invoice_line a JOIN fact_invoice_line b ON b.stock_code IS NOT NULL", "expensive"),
+    ("SELECT count(*) FROM fact_invoice_line a JOIN fact_invoice_line b ON a.stock_code IN (a.stock_code)", "expensive"),
+    (
+        "SELECT 1 FROM (SELECT * FROM fact_invoice_line) a JOIN (SELECT * FROM fact_invoice_line) b ON a.quantity>0 "
+        "JOIN (SELECT * FROM fact_invoice_line) c ON c.quantity > 0 JOIN (SELECT * FROM fact_invoice_line) d ON d.quantity>0",
+        "expensive",
+    ),
+    ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r) SELECT count(*) FROM r", "expensive"),
+    ("SELECT 1 FROM (SELECT description AS sum FROM dim_product) t WHERE sum ~ 'a'", "unapproved_function"),
+    ("SELECT 'pg_roles'::pg_catalog.regclass", "restricted_data"),
     ("", "syntax"),
     ("SELEC FROM WHERE", "syntax"),
 ]
@@ -111,3 +130,13 @@ def test_fact_line_in_separate_subqueries_is_allowed():
         "SELECT stock_code FROM fact_invoice_line c))"
     )
     assert validate(sql).ok
+
+
+def test_exists_over_approved_tables_passes():
+    assert validate(
+        "SELECT 1 FROM dim_customer c WHERE EXISTS (SELECT 1 FROM fact_invoice i WHERE i.customer_id = c.customer_id)"
+    ).ok
+
+
+def test_cte_referenced_from_later_cte_and_body_passes():
+    assert validate("WITH a AS (SELECT 1 AS x), b AS (SELECT x FROM a) SELECT * FROM b JOIN a USING (x)").ok
