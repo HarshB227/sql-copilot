@@ -16,6 +16,9 @@ def run_reference(engine: Engine, sql: str) -> list[tuple]:
 def validate_questions(engine: Engine, questions: list[Question]) -> list[str]:
     problems = []
     for q in questions:
+        if "%" in q.reference_sql:
+            problems.append(f"{q.id}: reference SQL contains a percent sign")
+            continue
         try:
             rows = run_reference(engine, q.reference_sql)
         except Exception as exc:

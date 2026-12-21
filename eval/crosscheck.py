@@ -28,3 +28,22 @@ def crosscheck_all(
         if not results_match(sql_rows, fn(clean_df), q.order_matters):
             problems.append(f"{q.id}: SQL result differs from pandas result")
     return problems
+
+
+def check_crosscheck_coverage(questions: list[Question], registry=None) -> list[str]:
+    """Problems with the crosscheck registry: too few, no joins coverage, stale keys."""
+    registry = CROSSCHECKS if registry is None else registry
+    ids = {q.id for q in questions}
+    matched = [k for k in registry if k in ids]
+    problems = []
+    if len(matched) < 20:
+        problems.append(
+            f"crosscheck: fewer than 20 registered ids match a question ({len(matched)})"
+        )
+    for q in questions:
+        if q.category == "joins" and q.id not in registry:
+            problems.append(f"{q.id}: joins question has no crosscheck registered")
+    for k in registry:
+        if k not in ids:
+            problems.append(f"{k}: stale crosscheck matches no question")
+    return problems

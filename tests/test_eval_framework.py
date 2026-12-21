@@ -80,3 +80,89 @@ def test_validate_questions_flags_bad_references(mini_db):
     assert any(p.startswith("e:") for p in problems)
     assert any(p.startswith("n:") for p in problems)
     assert any(p.startswith("r:") for p in problems)
+
+
+def test_compare_nan_nat_na_equal_none():
+    import numpy as np
+    import pandas as pd
+
+    assert results_match([(None,)], [(float("nan"),)])
+    assert results_match([(None,)], [(np.nan,)])
+    assert results_match([(None,)], [(pd.NaT,)])
+    assert results_match([(None,)], [(pd.NA,)])
+    assert not results_match([(1,)], [(float("nan"),)])
+
+
+def test_compare_numpy_scalars_match_decimal_and_sort_alike():
+    import numpy as np
+
+    a = [(np.int64(5), "x"), (np.float64(2.5), "y"), (np.int64(10), "z")]
+    b = [(Decimal("10"), "z"), (Decimal("5"), "x"), (Decimal("2.5"), "y")]
+    assert results_match(a, b)
+    assert normalize_rows(a) == normalize_rows(b)
+    assert normalize_rows([(np.bool_(True),)]) == [(True,)]
+    assert isinstance(normalize_rows([(np.bool_(True),)])[0][0], bool)
+
+
+def test_compare_dates_and_timestamps_canonical():
+    import datetime as dt
+
+    import pandas as pd
+
+    assert results_match([(pd.Timestamp("2011-01-01"),)], [(dt.date(2011, 1, 1),)])
+    assert results_match([(dt.datetime(2011, 1, 1),)], [(dt.date(2011, 1, 1),)])
+    assert not results_match([(pd.Timestamp("2011-01-01 10:30"),)], [(dt.date(2011, 1, 1),)])
+    assert normalize_rows([(pd.Timestamp("2011-01-01 10:30"),)]) == [("2011-01-01T10:30:00",)]
+    aware = pd.Timestamp("2011-01-01 02:00", tz="Europe/Paris")  # 01:00 UTC
+    assert normalize_rows([(aware,)]) == [("2011-01-01T01:00:00",)]
+    utc_midnight = pd.Timestamp("2011-01-01", tz="UTC")
+    assert normalize_rows([(utc_midnight,)]) == [("2011-01-01",)]
+
+
+def test_check_crosscheck_coverage_reports_problems():
+    from eval.crosscheck import check_crosscheck_coverage
+
+    qs = [_q("a", "revenue"), _q("b", "joins"), _q("c", "dates")]
+    reg = {"a": lambda df: [], "stale": lambda df: []}
+    problems = check_crosscheck_coverage(qs, reg)
+    assert any("fewer than 20" in p for p in problems)
+    assert any("b" in p and "joins" in p for p in problems)
+    assert any("stale" in p for p in problems)
+    # default registry (empty for now) also reports the shortfall
+    assert any("fewer than 20" in p for p in check_crosscheck_coverage(qs))
+
+    many = [_q(f"q{i}", "joins" if i % 2 else "revenue") for i in range(20)]
+    full = {q.id: (lambda df: []) for q in many}
+    assert check_crosscheck_coverage(many, full) == []
+
+
+@pytest.mark.db
+def test_crosscheck_all_agrees_and_disagrees(mini_db, monkeypatch):
+    import pandas as pd
+
+    from eval import crosscheck
+
+    ro = make_engine(settings.test_readonly_database_url)
+    df = pd.DataFrame({"x": [1, 2, 3]})
+    ok = Question(id="ok", category="revenue", question="count",
+                  reference_sql="SELECT 3")
+    bad = Question(id="bad", category="revenue", question="count2",
+                   reference_sql="SELECT 4")
+    skipped = Question(id="skip", category="revenue", question="s",
+                       reference_sql="SELECT 1")
+    monkeypatch.setitem(crosscheck.CROSSCHECKS, "ok", lambda d: [(len(d),)])
+    monkeypatch.setitem(crosscheck.CROSSCHECKS, "bad", lambda d: [(len(d),)])
+    assert crosscheck.crosscheck_all(ro, df, [ok, skipped]) == []
+    problems = crosscheck.crosscheck_all(ro, df, [ok, bad, skipped])
+    assert len(problems) == 1 and problems[0].startswith("bad:")
+
+
+def test_validate_questions_flags_percent_sign():
+    class Boom:
+        def connect(self):
+            raise AssertionError("must not run SQL containing a percent sign")
+
+    q = Question(id="p", category="revenue", question="pct",
+                 reference_sql="SELECT 'a' LIKE 'a%'")
+    problems = validate_questions(Boom(), [q])
+    assert problems == ["p: reference SQL contains a percent sign"]

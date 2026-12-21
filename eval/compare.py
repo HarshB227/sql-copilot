@@ -1,15 +1,29 @@
-from datetime import date, datetime
+import math
+from datetime import date, datetime, time, timezone
 from decimal import Decimal
+
+import numpy as np
+import pandas as pd
 
 
 def _norm(value):
-    if value is None:
+    if isinstance(value, np.generic):
+        value = value.item()  # np.int64 -> int, np.bool_ -> bool, np.datetime64 -> datetime
+    if value is None or value is pd.NaT or value is pd.NA:
+        return None
+    if isinstance(value, float) and math.isnan(value):
         return None
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float, Decimal)):
         return round(float(value), 2) + 0.0  # + 0.0 turns -0.0 into 0.0
-    if isinstance(value, (datetime, date)):
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+        if value.time() == time(0):
+            return value.date().isoformat()
+        return value.isoformat()
+    if isinstance(value, date):
         return value.isoformat()
     return value
 
