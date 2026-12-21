@@ -56,8 +56,15 @@ def _func_name(node: exp.Expression) -> str:
     return _NODE_ALIASES.get(name, name)
 
 
+def _ident_key(ident) -> str:
+    """Postgres identifier rules: unquoted folds to lowercase, quoted is exact."""
+    if isinstance(ident, exp.Identifier):
+        return ident.name if ident.args.get("quoted") else ident.name.lower()
+    return str(ident).lower()
+
+
 def _cte_names(with_: exp.With) -> list[str]:
-    return [c.alias.lower() for c in with_.expressions if c.alias]
+    return [_ident_key(c.args["alias"].this) for c in with_.expressions if c.alias]
 
 
 def _visible_ctes(table: exp.Table) -> set[str]:
@@ -103,6 +110,20 @@ def _trivially_true(condition: exp.Expression | None) -> bool:
     return not condition.find(exp.Column)
 
 
+def _source_name(node: exp.Expression) -> str:
+    return (node.alias_or_name or "").lower()
+
+
+def _constrains_join(on: exp.Expression, right: str, left: set[str]) -> bool:
+    """Some AND-conjunct must reference the joined source and a source to its left."""
+    conjuncts = list(on.flatten()) if isinstance(on, exp.And) else [on]
+    for conj in conjuncts:
+        quals = {c.table.lower() for c in conj.find_all(exp.Column) if c.table}
+        if right in quals and quals & left:
+            return True
+    return False
+
+
 def _two_sided(condition: exp.Expression) -> bool:
     """A join condition must reference columns of at least two different sources."""
     return len({c.table.lower() for c in condition.find_all(exp.Column) if c.table}) >= 2
@@ -136,7 +157,7 @@ def validate(sql: str) -> ValidationResult:
         name = (table.name or "").lower()
         schema = (table.db or "").lower()
         catalog = (table.catalog or "").lower()
-        if not schema and not catalog and not name.startswith("pg_") and name in _visible_ctes(table):
+        if not schema and not catalog and not name.startswith("pg_") and _ident_key(table.this) in _visible_ctes(table):
             continue
         if schema in ("pg_catalog", "information_schema") or name.startswith("pg_"):
             return _block("restricted_data", f"system catalog access is not allowed: {name or schema}")
@@ -173,6 +194,16 @@ def validate(sql: str) -> ValidationResult:
         return _block("expensive", f"more than {MAX_JOINS} joins")
     if fact_refs > MAX_FACT_LINE_REFS_TOTAL or any(n > MAX_FACT_LINE_REFS for n in fact_by_scope.values()):
         return _block("expensive", "fact_invoice_line referenced too many times")
+    for select in tree.find_all(exp.Select):
+        from_ = select.args.get("from_")
+        left = {_source_name(from_.this)} if from_ is not None else set()
+        for join in select.args.get("joins") or []:
+            right = _source_name(join.this)
+            on = join.args.get("on")
+            if on and not _constrains_join(on, right, left):
+                return _block("expensive", "every join needs a real join condition")
+            left.add(right)
+
     for join in joins:
         kind = str(join.args.get("kind") or "").upper()
         on, using = join.args.get("on"), join.args.get("using")

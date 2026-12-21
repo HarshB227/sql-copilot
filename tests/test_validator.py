@@ -103,6 +103,19 @@ BAD = [
     ("WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r) SELECT count(*) FROM r", "expensive"),
     ("SELECT 1 FROM (SELECT description AS sum FROM dim_product) t WHERE sum ~ 'a'", "unapproved_function"),
     ("SELECT 'pg_roles'::pg_catalog.regclass", "restricted_data"),
+    ('WITH "Raw_Retail" AS (SELECT 1) SELECT * FROM raw_retail', "unapproved_table"),
+    ('WITH "RAW_RETAIL" AS (SELECT 1) SELECT * FROM raw_retail', "unapproved_table"),
+    (
+        "SELECT 1 FROM dim_product p JOIN fact_invoice_line a ON a.stock_code=p.stock_code "
+        "JOIN fact_invoice_line b ON a.quantity = p.quantity",
+        "expensive",
+    ),
+    (
+        "SELECT 1 FROM (SELECT * FROM fact_invoice_line) a JOIN (SELECT * FROM fact_invoice_line) b "
+        "ON a.quantity>0 AND b.quantity>0 JOIN (SELECT * FROM fact_invoice_line) c ON c.quantity>0 AND b.quantity>0 "
+        "JOIN (SELECT * FROM fact_invoice_line) d ON d.quantity>0 AND a.quantity>0",
+        "expensive",
+    ),
     ("", "syntax"),
     ("SELEC FROM WHERE", "syntax"),
 ]
