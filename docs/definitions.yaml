@@ -1,0 +1,31 @@
+as_of_date: 2011-12-09
+region_means: country
+date_field: fact_invoice.invoice_date
+metrics:
+  revenue:
+    label: Net revenue
+    definition: >
+      Sum of line amounts (quantity x unit price) over cleaned product lines,
+      with cancellations included as negative amounts. This is the default
+      meaning of "revenue" and "sales".
+    sql: SUM(fact_invoice_line.line_amount)
+  gross_revenue:
+    label: Gross revenue
+    definition: >
+      Sum of positive line amounts only, before cancellations. Used only when
+      the question says gross or before returns.
+    sql: SUM(fact_invoice_line.line_amount) FILTER (WHERE fact_invoice_line.line_amount > 0)
+  orders:
+    label: Orders
+    definition: Number of distinct non-cancellation invoices.
+    sql: COUNT(DISTINCT fact_invoice.invoice_no) FILTER (WHERE NOT fact_invoice.is_cancellation)
+  unique_customers:
+    label: Unique customers
+    definition: >
+      Number of distinct non-null customer IDs. Rows without a customer ID
+      count toward revenue but not toward customer metrics.
+    sql: COUNT(DISTINCT fact_invoice.customer_id)
+relative_periods:
+  last_month: The calendar month before the month containing the as-of date.
+  last_n_days: The N days ending on the as-of date, inclusive of the as-of date.
+  this_year: January 1 of the as-of year through the as-of date.
