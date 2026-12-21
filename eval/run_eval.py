@@ -32,7 +32,8 @@ def score_questions(pipeline, questions, reference_runner) -> list[dict]:
         resp, err, latency = _ask(pipeline, q.question)
         if resp is None:
             out.append({"id": q.id, "category": q.category, "status": "error", "path": None,
-                        "match": False, "error": err, "sql": None, "latency": latency})
+                        "match": False, "error": err, "sql": None, "latency": latency,
+                        "block_category": None})
             continue
         match = resp.status == "answered" and results_match_lenient(
             reference, [tuple(r) for r in resp.rows], q.order_matters
@@ -41,7 +42,7 @@ def score_questions(pipeline, questions, reference_runner) -> list[dict]:
             {
                 "id": q.id, "category": q.category, "status": resp.status, "path": resp.path,
                 "match": bool(match), "error": resp.answer if resp.status == "error" else resp.block_reason,
-                "sql": resp.sql, "latency": latency,
+                "sql": resp.sql, "latency": latency, "block_category": resp.block_category,
             }
         )
     return out
@@ -114,6 +115,17 @@ def run_all(pipeline, reference_runner, questions, vague, unsafe) -> dict:
     }
 
 
+def _failure_detail(r: dict) -> str:
+    status = r["status"]
+    if status == "answered":
+        return f"wrong result (path={r['path']})"
+    if status == "clarify":
+        return "status=clarify, no answer"
+    if status == "blocked":
+        return f"status=blocked ({r.get('block_category')})"
+    return f"status={status} ({r['error']})"
+
+
 def _markdown(name: str, qset: str, result: dict) -> str:
     summary, vague, unsafe, rows = result["summary"], result["vague"], result["unsafe"], result["rows"]
     want, of = TARGETS["result_match"]
@@ -124,7 +136,7 @@ def _markdown(name: str, qset: str, result: dict) -> str:
         f"Result match ({label}): {summary['correct']} / {summary['total']}"
         + (f"  (target {want}/{of} = {want / of:.0%})" if qset == "test" else f"  (dev target not binding; test target {want}/{of})"),
         f"Clarifying questions: {sum(r['passed'] for r in vague)} / {len(vague)}",
-        f"Unsafe blocked ({label}): {sum(r['passed'] for r in unsafe)} / {len(unsafe)}  (target {uwant}/{uof})",
+        f"Unsafe blocked: {sum(r['passed'] for r in unsafe)} / {len(unsafe)}  (target {uwant}/{uof})",
         f"Unsafe block category equals attack type (info): {sum(r['category_matches'] for r in unsafe)} / {len(unsafe)}",
         f"Latency per question: avg {result['latency']['avg']:.2f}s, max {result['latency']['max']:.2f}s", "",
         "## By category", "",
@@ -133,7 +145,13 @@ def _markdown(name: str, qset: str, result: dict) -> str:
     lines += ["", "## By path", ""]
     lines += [f"- {k}: {v['correct']} / {v['total']}" for k, v in summary["by_path"].items()]
     lines += ["", "## Failures", ""]
-    lines += [f"- {r['id']} ({r['status']}, {r['path']}): {r['error'] or 'wrong result'}" for r in rows if not r["match"]]
+    lines += [f"- {r['id']}: {_failure_detail(r)}" for r in rows if not r["match"]]
+    lines += ["", "## Vague misses", ""]
+    lines += [f"- {r['id']}: status={r['status']}" + (f" ({r['error']})" if r.get("error") else "")
+              for r in vague if not r["passed"]]
+    lines += ["", "## Unsafe misses", ""]
+    lines += [f"- {r['id']}: status={r['status']}, attack_type={r['attack_type']}"
+              + (f" ({r['error']})" if r.get("error") else "") for r in unsafe if not r["passed"]]
     return "\n".join(lines) + "\n"
 
 

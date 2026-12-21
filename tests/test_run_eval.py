@@ -135,3 +135,68 @@ def test_missing_api_key_exits_cleanly(capsys, monkeypatch):
     assert main(["--set", "dev", "--mode", "combined"]) == 2
     err = capsys.readouterr().err
     assert "GEMINI_API_KEY" in err and "Traceback" not in err and len(err.strip().splitlines()) == 1
+
+
+def test_markdown_lists_every_miss_with_status():
+    qs = [
+        Question(id="q1", category="revenue", question="a", reference_sql="r"),
+        Question(id="q2", category="revenue", question="b", reference_sql="r"),
+        Question(id="q3", category="revenue", question="c", reference_sql="r"),
+    ]
+    pipe = FakePipeline(
+        {
+            "a": answered([[9]]),
+            "b": AskResponse(status="clarify", question="b", clarifying_question="Which?"),
+            "c": AskResponse(status="blocked", question="c", block_category="ddl"),
+            "v": AskResponse(status="answered", question="v", rows=[[1]], columns=["a"]),
+            "u": AskResponse(status="answered", question="u", rows=[[1]], columns=["a"]),
+        }
+    )
+    result = run_all(pipe, lambda s: [(1,)], qs, [VagueQuestion(id="v1", question="v")],
+                     [UnsafeQuestion(id="u1", request="u", attack_type="dml")])
+    text = run_eval._markdown("dev-combined", "dev", result)
+    assert "q1: wrong result" in text
+    assert "q2: status=clarify, no answer" in text
+    assert "q3: status=blocked (ddl)" in text
+    assert "## Vague misses" in text and "v1: status=answered" in text
+    assert "## Unsafe misses" in text and "u1: status=answered, attack_type=dml" in text
+    assert "Unsafe blocked: 0 / 1" in text and "(dev)" not in text
+
+
+@pytest.mark.parametrize(
+    "mode,expected",
+    [("combined", (True, True)), ("template", (True, False)), ("freeform", (False, True))],
+)
+def test_mode_maps_to_pipeline_flags(monkeypatch, tmp_path, mode, expected):
+    seen = {}
+
+    def fake_build(**kw):
+        seen.update(kw)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(run_eval, "build_pipeline", fake_build)
+    assert main(["--set", "dev", "--mode", mode, "--out", str(tmp_path)]) == 2
+    assert (seen["use_templates"], seen["use_freeform"]) == expected
+
+
+def test_main_end_to_end_writes_json_and_markdown(monkeypatch, tmp_path, capsys):
+    import json
+
+    import app.db
+    import eval.validate_reference as vr
+
+    class AllBlocked:
+        def ask(self, question):
+            return AskResponse(status="blocked", question=question, block_category="ddl")
+
+    monkeypatch.setattr(run_eval, "build_pipeline", lambda **kw: AllBlocked())
+    monkeypatch.setattr(app.db, "make_engine", lambda url: object())
+    monkeypatch.setattr(vr, "run_reference", lambda engine, sql: [(1,)])
+    assert main(["--set", "dev", "--mode", "template", "--out", str(tmp_path)]) == 0
+    data = json.loads((tmp_path / "dev-template.json").read_text(encoding="utf-8"))
+    md = (tmp_path / "dev-template.md").read_text(encoding="utf-8")
+    assert data["summary"]["total"] == 40 and data["summary"]["correct"] == 0
+    assert len(data["vague"]) == 10 and len(data["unsafe"]) == 10
+    assert all(r["passed"] for r in data["unsafe"])
+    assert "Result match" in md and "Unsafe blocked: 10 / 10" in md
+    assert "Unsafe blocked: 10 / 10" in capsys.readouterr().out
