@@ -183,3 +183,42 @@ def test_transform_rejects_invoice_spanning_two_days(test_engine):
     got, _ = _transform_with_shifted_line(test_engine, pd.Timedelta(days=1))
     assert isinstance(got, Exception)
     assert "more than one customer, country or date" in str(got)
+
+
+def test_first_purchase_date_ignores_cancellations(test_engine):
+    import pandas as pd
+
+    from app.config import TRANSFORM_SQL
+    from app.db import run_sql_file
+    from data.load_raw import load_dataframe
+    from eval.pandas_helpers import first_purchase
+
+    def line(invoice, qty, when, cust):
+        return {
+            "invoice": invoice, "stock_code": "85123A", "description": "HEART",
+            "quantity": qty, "invoice_date": pd.Timestamp(when), "price": 2.5,
+            "customer_id": cust, "country": "France",
+        }
+
+    small = pd.DataFrame([
+        line("C20001", -1, "2011-01-03 09:00", "70001"),  # cancellation first
+        line("20002", 4, "2011-02-10 09:00", "70001"),
+        line("C20003", -2, "2011-03-01 09:00", "70002"),  # cancellation only
+    ])
+    raw = normalize_frame(read_source(MINI))
+    try:
+        load_dataframe(normalize_frame(small), test_engine)
+        run_sql_file(test_engine, TRANSFORM_SQL)
+        sql_dates = dict(
+            test_engine.connect().execute(
+                text("SELECT customer_id, first_purchase_date FROM core.dim_customer")
+            ).all()
+        )
+        pandas_dates = first_purchase(clean_frame(normalize_frame(small)))
+    finally:
+        load_dataframe(raw, test_engine)
+        run_sql_file(test_engine, TRANSFORM_SQL)
+    assert str(sql_dates["70001"]) == "2011-02-10"
+    assert sql_dates["70002"] is None
+    assert str(pandas_dates["70001"]) == "2011-02-10"
+    assert pd.isna(pandas_dates["70002"])

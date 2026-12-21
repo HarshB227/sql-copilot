@@ -23,7 +23,9 @@ The assistant can only query the four views in the `analytics` schema. Only `fac
 |---|---|---|
 | customer_id | text | Customer identifier |
 | country | text | Country of the customer's earliest invoice |
-| first_purchase_date | date | Date of the customer's first invoice |
+| first_purchase_date | date | Date of the customer's first non-cancellation invoice. NULL for the 23 customers whose only invoices are cancellations |
+
+Customers with only cancellation invoices stay in this table (country is still the country of their earliest invoice). Of all 5,875 customers, 209 have a cancellation as their earliest invoice; 186 of those later bought something, so their first purchase date is later than their first invoice.
 
 **analytics.fact_invoice** (one row per invoice, 46,921 rows, no amounts)
 
@@ -31,7 +33,7 @@ The assistant can only query the four views in the `analytics` schema. Only `fac
 |---|---|---|
 | invoice_no | text | Invoice number. Cancellations start with "C" |
 | invoice_date | timestamp without time zone | Invoice date and time (earliest line timestamp) |
-| customer_id | text | Customer, empty when the invoice has no customer ID |
+| customer_id | text | Customer, NULL when the invoice has no customer ID |
 | country | text | Country the invoice was shipped to |
 | is_cancellation | boolean | True for cancellation (return) invoices |
 
@@ -84,6 +86,9 @@ After cleaning: net revenue 18,926,266.18, gross revenue 19,642,692.15, 46,921 i
 - **Cancellations:** 19,494 raw rows are on cancellation invoices (invoice number starts with "C"). In the cleaned data, 7,405 of the 46,921 invoices are cancellations.
 - **Stock codes with several descriptions:** 1,232 stock codes appear with more than one description. The product table keeps the most frequent description for each code.
 - **Invoice consistency:** no invoice has more than one customer or more than one country. 83 invoices have lines time-stamped up to 9 minutes apart (none across a day boundary); the invoice date is the earliest timestamp.
+- **Customer metrics:** `unique_customers` counts distinct customer IDs on any invoice (including cancellation-only customers). `ordering_customers` counts distinct customer IDs with at least one non-cancellation invoice and is the meaning of "customers who ordered or bought".
+- **Case-only stock codes:** 170 groups of stock codes (340 codes) differ only by letter case (for example 85123A and 85123a) and are counted as separate products.
+- **Cross-check source:** the pandas cross-check (`python -m eval.run_crosscheck`) reads `raw_retail` from the database, not the raw file.
 - **Missing description:** 4,382 raw rows have no description.
 
 ## 6. Join safety

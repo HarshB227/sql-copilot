@@ -53,6 +53,8 @@ def test_check_counts_accepts_correct_sizes_and_flags_overlap():
     assert check_counts(dev, test, vague, unsafe) == []
     dev[0] = _q("d0", "revenue").model_copy(update={"question": test[0].question})
     assert any("overlap" in p for p in check_counts(dev, test, vague, unsafe))
+    dev[0] = _q(test[0].id, "revenue")
+    assert any("duplicate ids" in p for p in check_counts(dev, test, vague, unsafe))
 
 
 @pytest.mark.db

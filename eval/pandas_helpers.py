@@ -16,9 +16,15 @@ def home_country(df: pd.DataFrame) -> pd.Series:
 
 
 def first_purchase(df: pd.DataFrame) -> pd.Series:
-    """Date (not time) of each customer's earliest invoice."""
+    """Date of each customer's earliest non-cancellation invoice.
+
+    Customers whose only invoices are cancellations stay in the result with
+    NaT, like the NULL first_purchase_date in dim_customer.
+    """
     known = df[df["customer_id"].notna()]
-    return known.groupby("customer_id")["invoice_date"].min().dt.date
+    first = known[~known["is_cancellation"]].groupby("customer_id")["invoice_date"].min()
+    first = first.reindex(known["customer_id"].unique())
+    return first.dt.date
 
 
 def product_names(df: pd.DataFrame) -> pd.Series:

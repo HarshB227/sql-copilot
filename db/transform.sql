@@ -40,7 +40,7 @@ ALTER TABLE core.fact_invoice ADD PRIMARY KEY (invoice_no);
 CREATE TABLE core.dim_customer AS
 SELECT customer_id,
        (array_agg(country ORDER BY invoice_date, invoice_no))[1] AS country,
-       min(invoice_date)::date AS first_purchase_date
+       (min(invoice_date) FILTER (WHERE NOT is_cancellation))::date AS first_purchase_date
 FROM core.fact_invoice
 WHERE customer_id IS NOT NULL
 GROUP BY customer_id;

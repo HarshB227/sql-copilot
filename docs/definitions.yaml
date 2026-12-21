@@ -25,6 +25,13 @@ metrics:
       Number of distinct non-null customer IDs. Rows without a customer ID
       count toward revenue but not toward customer metrics.
     sql: COUNT(DISTINCT fact_invoice.customer_id)
+  ordering_customers:
+    label: Customers who ordered
+    definition: >
+      Number of distinct non-null customer IDs having at least one
+      non-cancellation invoice. Use this for questions about customers who
+      ordered or bought. A customer with only cancellations is not counted.
+    sql: COUNT(DISTINCT fact_invoice.customer_id) FILTER (WHERE NOT fact_invoice.is_cancellation)
 relative_periods:
   last_month: The calendar month before the month containing the as-of date.
   last_n_days: The N days ending on the as-of date, inclusive of the as-of date.
