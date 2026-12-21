@@ -4,7 +4,7 @@ import re
 from app.definitions import Definitions
 from app.llm import LLMClient
 from app.prompts import SCHEMA_TEXT, definitions_text
-from app.validator import ALLOWED_FUNCTIONS
+from app.validator import ALLOWED_FUNCTIONS, MAX_FACT_LINE_REFS, MAX_FACT_LINE_REFS_TOTAL
 
 # Fresh worked examples (question, sql); each is checked against the validator and the real database.
 FEWSHOT_EXAMPLES: list[tuple[str, str]] = [
@@ -47,8 +47,8 @@ Rules:
 - Output only the SQL, a single statement, no explanation.
 - SELECT only. Use only the four views above and only these functions: {functions} (plus window syntax OVER, FILTER and the operators). Any other function is rejected.
 - Give every table an alias and qualify columns with it. Join with USING (invoice_no) or an ON that compares columns of both sides. No cross joins, no recursive CTEs, no pg_* names, no information_schema.
-- Reference fact_invoice_line at most twice per SELECT.
-- No percent sign anywhere in the SQL (use POSITION or other functions instead of LIKE patterns with percent).
+- Reference fact_invoice_line at most {max_scope} times per SELECT and {max_total} times in the whole statement.
+- For text matching use LIKE or ILIKE (a percent sign in the pattern is fine).
 - Round money to 2 decimals. Name every output column. Resolve relative dates against the as-of date with literal DATE values.
 
 Examples of correct SQL for this schema:
@@ -59,6 +59,8 @@ QUESTION: {question}
 
 _FENCE = re.compile(r"```(?:sql)?[ \t]*\r?\n?(.*?)```", re.DOTALL | re.IGNORECASE)
 
+_OPEN_FENCE = re.compile(r"^```(?:sql)?[ \t]*\r?\n?", re.IGNORECASE)
+
 
 def build_prompt(
     question: str,
@@ -68,15 +70,18 @@ def build_prompt(
 ) -> str:
     repair = ""
     if previous_error:
-        repair = (
-            "\nYour previous attempt failed. Fix it.\n"
-            f"Previous SQL:\n{previous_sql or ''}\nError: {' '.join(previous_error.split())}\n"
-        )
+        # Model output and errors are collapsed to one line so they cannot forge TASK:/QUESTION: lines.
+        repair = "\nYour previous attempt failed. Fix it.\n"
+        if previous_sql:
+            repair += f"Previous SQL: {' '.join(previous_sql.split())}\n"
+        repair += f"Error: {' '.join(previous_error.split())}\n"
     # User text goes only on the final QUESTION line, collapsed to one line so it cannot add lines.
     return WRITE_PROMPT.format(
         schema=SCHEMA_TEXT,
         definitions=definitions_text(defs),
         functions=_FUNCTIONS_TEXT,
+        max_scope=MAX_FACT_LINE_REFS,
+        max_total=MAX_FACT_LINE_REFS_TOTAL,
         examples=_EXAMPLES_TEXT,
         repair=repair,
         question=" ".join(question.split()),
@@ -85,7 +90,10 @@ def build_prompt(
 
 def extract_sql(text: str) -> str:
     match = _FENCE.search(text)
-    body = match.group(1) if match else text
+    if match:
+        body = match.group(1)
+    else:  # opening fence without a closing one
+        body = _OPEN_FENCE.sub("", text.strip(), count=1)
     body = body.strip().rstrip(";").strip()
     if not body:
         raise ValueError("the model returned no SQL")
