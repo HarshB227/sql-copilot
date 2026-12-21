@@ -9,7 +9,7 @@ from app.clarify import clarifying_question
 from app.config import settings
 from app.definitions import Definitions, load_definitions
 from app.executor import ExecutionError, Executor
-from app.explain import explain
+from app.explain import explain, plain_answer
 from app.intent import extract_intent
 from app.llm import GeminiClient, LLMClient
 from app.schemas import AskResponse
@@ -47,6 +47,7 @@ _SQLISH = re.compile(
 
 UNAVAILABLE = "The language model is unavailable."
 GENERIC_ERROR = "Something went wrong."
+QUERY_FAILED = "The query could not be run."
 
 
 def _json_value(v):
@@ -147,15 +148,17 @@ class Pipeline:
         try:
             res, early, final_sql = self._run(question, sql, path)
         except ExecutionError as exc:
-            if path != "freeform":
-                return AskResponse(status="error", question=question, sql=sql, path=path, answer=exc.message)
+            # Only genuine database errors (bad column etc.) are worth one repair attempt;
+            # connection failures also arrive as "database" and simply fail again.
+            if path != "freeform" or exc.category != "database":
+                return AskResponse(status="error", question=question, sql=sql, path=path, answer=QUERY_FAILED)
             try:
                 retry = generate_sql(question, self.llm, self.defs, exc.message, sql)
                 res, early, final_sql = self._run(question, retry, path)
-            except ExecutionError as exc2:
-                return AskResponse(status="error", question=question, sql=sql, path=path, answer=exc2.message)
+            except ExecutionError:
+                return AskResponse(status="error", question=question, sql=sql, path=path, answer=QUERY_FAILED)
             except Exception:  # noqa: BLE001
-                return AskResponse(status="error", question=question, sql=sql, path=path, answer="Query failed.")
+                return AskResponse(status="error", question=question, sql=sql, path=path, answer=QUERY_FAILED)
         if early is not None:
             early.path = path
             return early
@@ -169,8 +172,6 @@ class Pipeline:
         except Exception:  # noqa: BLE001 - explanation is best effort
             answer, used = None, []
         if not answer:
-            from app.explain import plain_answer
-
             answer = plain_answer(question, res.columns, rows, res.truncated)
         return AskResponse(
             status="answered", question=question, answer=answer, sql=final_sql, path=path,

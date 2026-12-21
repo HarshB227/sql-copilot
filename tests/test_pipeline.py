@@ -289,3 +289,68 @@ def test_freeform_percent_sign_passes_through():
     llm = ScriptedLLM(intents={q: Intent(needs_free_form=True)}, texts={("WRITE_SQL", q): sql})
     ex = FakeExecutor(result(["count"], [(1,)]))
     assert make(llm, ex).ask(q).status == "answered"
+
+
+LEAKY = 'connection to server at "10.0.0.5" failed: password authentication failed for user "ro"'
+
+
+def _leak_checks(resp):
+    blob = resp.model_dump_json()
+    assert resp.status == "error" and resp.answer == "The query could not be run."
+    assert "10.0.0.5" not in blob and '"ro"' not in blob
+
+
+def test_template_db_error_is_fixed_message_and_no_repair_call():
+    from app.executor import ExecutionError
+
+    q = "orders?"
+    llm = ScriptedLLM(intents={q: Intent(measure="orders")})
+    resp = make(llm, FakeExecutor(error=ExecutionError("database", LEAKY))).ask(q)
+    _leak_checks(resp)
+    assert [c[1] for c in llm.calls] == ["EXTRACT_INTENT"]
+
+
+def test_freeform_db_error_after_repair_does_not_leak():
+    from app.executor import ExecutionError
+
+    q = "average basket"
+    llm = ScriptedLLM(
+        intents={q: Intent(needs_free_form=True)},
+        texts={("WRITE_SQL", q): "SELECT AVG(nope) FROM fact_invoice_line"},
+    )
+    ex = FakeExecutor(error=ExecutionError("database", LEAKY))
+    _leak_checks(make(llm, ex).ask(q))
+    assert len(ex.ran) == 2
+
+
+def test_permission_error_is_not_repaired():
+    from app.executor import ExecutionError
+
+    q = "average basket"
+    llm = ScriptedLLM(
+        intents={q: Intent(needs_free_form=True)},
+        texts={("WRITE_SQL", q): "SELECT AVG(nope) FROM fact_invoice_line"},
+    )
+    ex = FakeExecutor(error=ExecutionError("permission", LEAKY))
+    _leak_checks(make(llm, ex).ask(q))
+    assert len(ex.ran) == 1 and [c[1] for c in llm.calls].count("WRITE_SQL") == 1
+
+
+def test_repaired_sql_that_fails_validation_is_blocked_and_not_executed():
+    from app.executor import ExecutionError
+
+    q = "average basket"
+    first = "SELECT AVG(nope) FROM fact_invoice_line"
+    llm = ScriptedLLM(intents={q: Intent(needs_free_form=True)}, texts={("WRITE_SQL", q): first})
+    calls = {"n": 0}
+    real = llm.complete_text
+
+    def text(prompt):
+        calls["n"] += 1
+        return real(prompt) if calls["n"] == 1 else "DELETE FROM fact_invoice"
+
+    llm.complete_text = text
+    ex = FakeExecutor(error=ExecutionError("database", "column nope does not exist"))
+    resp = make(llm, ex).ask(q)
+    assert resp.status == "blocked" and resp.block_category == "dml"
+    assert len(ex.ran) == 1
