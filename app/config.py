@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     )
     as_of_date: date = date(2011, 12, 9)
     gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
+    query_row_limit: int = 200
+    query_timeout_ms: int = 5000
+    query_max_cost: float = 5_000_000.0
 
 
 settings = Settings()
