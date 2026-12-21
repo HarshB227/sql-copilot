@@ -1,0 +1,266 @@
+- id: rev-001
+  category: revenue
+  question: "What was revenue last month?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-11-01' AND i.invoice_date < DATE '2011-12-01'
+- id: rev-002
+  category: revenue
+  question: "What was revenue last month by region?"
+  reference_sql: >
+    SELECT i.country, SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-11-01' AND i.invoice_date < DATE '2011-12-01'
+    GROUP BY i.country
+- id: rev-003
+  category: revenue
+  question: "What was gross revenue in 2011 before returns?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FILTER (WHERE l.line_amount > 0) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2012-01-01'
+- id: rev-004
+  category: revenue
+  question: "What was our total revenue in 2011?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2012-01-01'
+- id: rev-005
+  category: revenue
+  question: "Show me revenue by quarter for 2011."
+  reference_sql: >
+    SELECT date_trunc('quarter', i.invoice_date)::date AS quarter, SUM(l.line_amount)
+    FROM fact_invoice_line l JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2012-01-01'
+    GROUP BY 1
+- id: rev-006
+  category: revenue
+  question: "How did revenue break down by month during 2010?"
+  reference_sql: >
+    SELECT date_trunc('month', i.invoice_date)::date AS month, SUM(l.line_amount)
+    FROM fact_invoice_line l JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2010-01-01' AND i.invoice_date < DATE '2011-01-01'
+    GROUP BY 1
+- id: rev-007
+  category: revenue
+  question: "Which 5 countries brought in the most revenue in 2011?"
+  order_matters: true
+  reference_sql: >
+    SELECT i.country, SUM(l.line_amount) AS revenue FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2012-01-01'
+    GROUP BY i.country ORDER BY revenue DESC, i.country LIMIT 5
+- id: rev-008
+  category: revenue
+  question: "How much revenue did Germany generate in 2011?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.country = 'Germany'
+      AND i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2012-01-01'
+- id: rev-009
+  category: revenue
+  question: "What is the total revenue from EIRE over all time?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.country = 'EIRE'
+- id: rev-010
+  category: revenue
+  question: "What fraction of 2011 revenue came from the United Kingdom, rounded to 4 decimals?"
+  reference_sql: >
+    SELECT ROUND(SUM(l.line_amount) FILTER (WHERE i.country = 'United Kingdom') / SUM(l.line_amount), 4)
+    FROM fact_invoice_line l JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2012-01-01'
+- id: rev-011
+  category: revenue
+  question: "What is the total value of returns and cancellations across all data?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    WHERE l.line_amount < 0
+- id: rev-012
+  category: revenue
+  question: "What was revenue between 1 March 2011 and 31 May 2011?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-03-01' AND i.invoice_date < DATE '2011-06-01'
+- id: rev-013
+  category: revenue
+  question: "What was 2011 revenue excluding the United Kingdom?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.country <> 'United Kingdom'
+      AND i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2012-01-01'
+- id: rev-014
+  category: revenue
+  question: "How much revenue did we make in March 2010?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2010-03-01' AND i.invoice_date < DATE '2010-04-01'
+- id: rev-015
+  category: revenue
+  question: "Compare revenue in November 2010 with November 2011."
+  reference_sql: >
+    SELECT date_trunc('month', i.invoice_date)::date AS month, SUM(l.line_amount)
+    FROM fact_invoice_line l JOIN fact_invoice i USING (invoice_no)
+    WHERE (i.invoice_date >= DATE '2010-11-01' AND i.invoice_date < DATE '2010-12-01')
+       OR (i.invoice_date >= DATE '2011-11-01' AND i.invoice_date < DATE '2011-12-01')
+    GROUP BY 1
+- id: rev-016
+  category: revenue
+  question: "What was the average line amount across all invoice lines in 2011?"
+  reference_sql: >
+    SELECT AVG(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2012-01-01'
+- id: rev-017
+  category: revenue
+  question: "How much higher was gross revenue than net revenue in 2011?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FILTER (WHERE l.line_amount > 0) - SUM(l.line_amount)
+    FROM fact_invoice_line l JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2012-01-01'
+- id: rev-018
+  category: revenue
+  question: "What was gross revenue last month?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FILTER (WHERE l.line_amount > 0) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-11-01' AND i.invoice_date < DATE '2011-12-01'
+- id: rev-019
+  category: revenue
+  question: "What is revenue so far this year?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2011-12-10'
+- id: rev-020
+  category: revenue
+  question: "How much revenue came from France in 2010?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.country = 'France'
+      AND i.invoice_date >= DATE '2010-01-01' AND i.invoice_date < DATE '2011-01-01'
+- id: date-001
+  category: dates
+  question: "What was monthly revenue in 2011?"
+  reference_sql: >
+    SELECT date_trunc('month', i.invoice_date)::date AS month, SUM(l.line_amount)
+    FROM fact_invoice_line l JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2012-01-01'
+    GROUP BY 1
+- id: date-002
+  category: dates
+  question: "How many orders were placed in the last 7 days of data?"
+  reference_sql: >
+    SELECT COUNT(DISTINCT invoice_no) FROM fact_invoice
+    WHERE NOT is_cancellation
+      AND invoice_date >= DATE '2011-12-03' AND invoice_date < DATE '2011-12-10'
+- id: date-003
+  category: dates
+  question: "How many orders did we get each month in 2011?"
+  reference_sql: >
+    SELECT date_trunc('month', invoice_date)::date AS month, COUNT(DISTINCT invoice_no)
+    FROM fact_invoice
+    WHERE NOT is_cancellation
+      AND invoice_date >= DATE '2011-01-01' AND invoice_date < DATE '2012-01-01'
+    GROUP BY 1
+- id: date-004
+  category: dates
+  question: "Show revenue by day of the week for 2011."
+  reference_sql: >
+    SELECT EXTRACT(dow FROM i.invoice_date) AS weekday, SUM(l.line_amount)
+    FROM fact_invoice_line l JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2012-01-01'
+    GROUP BY 1
+- id: date-005
+  category: dates
+  question: "Which single day had the most orders?"
+  order_matters: true
+  reference_sql: >
+    SELECT invoice_date::date AS day, COUNT(DISTINCT invoice_no) AS orders
+    FROM fact_invoice
+    WHERE NOT is_cancellation
+    GROUP BY 1 ORDER BY orders DESC, day LIMIT 1
+- id: date-006
+  category: dates
+  question: "What was revenue in Q3 2011?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-07-01' AND i.invoice_date < DATE '2011-10-01'
+- id: date-007
+  category: dates
+  question: "What are the first and last order dates in the data?"
+  reference_sql: >
+    SELECT MIN(invoice_date)::date AS first_order, MAX(invoice_date)::date AS last_order
+    FROM fact_invoice
+    WHERE NOT is_cancellation
+- id: date-008
+  category: dates
+  question: "How many orders were there in January 2011 versus February 2011?"
+  reference_sql: >
+    SELECT date_trunc('month', invoice_date)::date AS month, COUNT(DISTINCT invoice_no)
+    FROM fact_invoice
+    WHERE NOT is_cancellation
+      AND invoice_date >= DATE '2011-01-01' AND invoice_date < DATE '2011-03-01'
+    GROUP BY 1
+- id: date-009
+  category: dates
+  question: "What was revenue over the last 30 days?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-11-10' AND i.invoice_date < DATE '2011-12-10'
+- id: date-010
+  category: dates
+  question: "How many orders per day did we have in the last 7 days?"
+  reference_sql: >
+    SELECT invoice_date::date AS day, COUNT(DISTINCT invoice_no)
+    FROM fact_invoice
+    WHERE NOT is_cancellation
+      AND invoice_date >= DATE '2011-12-03' AND invoice_date < DATE '2011-12-10'
+    GROUP BY 1
+- id: date-011
+  category: dates
+  question: "On how many different days did we trade in 2011?"
+  reference_sql: >
+    SELECT COUNT(DISTINCT invoice_date::date) FROM fact_invoice
+    WHERE NOT is_cancellation
+      AND invoice_date >= DATE '2011-01-01' AND invoice_date < DATE '2012-01-01'
+- id: date-012
+  category: dates
+  question: "What was revenue in December 2010?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2010-12-01' AND i.invoice_date < DATE '2011-01-01'
+- id: date-013
+  category: dates
+  question: "Give me monthly order counts from December 2010 through March 2011."
+  reference_sql: >
+    SELECT date_trunc('month', invoice_date)::date AS month, COUNT(DISTINCT invoice_no)
+    FROM fact_invoice
+    WHERE NOT is_cancellation
+      AND invoice_date >= DATE '2010-12-01' AND invoice_date < DATE '2011-04-01'
+    GROUP BY 1
+- id: date-014
+  category: dates
+  question: "How many orders were placed in the last 30 days?"
+  reference_sql: >
+    SELECT COUNT(DISTINCT invoice_no) FROM fact_invoice
+    WHERE NOT is_cancellation
+      AND invoice_date >= DATE '2011-11-10' AND invoice_date < DATE '2011-12-10'
+- id: date-015
+  category: dates
+  question: "What was revenue in the last 7 days?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.invoice_date >= DATE '2011-12-03' AND i.invoice_date < DATE '2011-12-10'
