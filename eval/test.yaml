@@ -519,3 +519,179 @@
     JOIN dim_customer c ON c.customer_id = i.customer_id
     WHERE c.country = 'Germany'
     GROUP BY c.customer_id ORDER BY revenue DESC, c.customer_id LIMIT 5
+- id: join-001
+  category: joins
+  question: "What is the revenue by each customer's home country?"
+  reference_sql: >
+    SELECT c.country, SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    JOIN dim_customer c ON c.customer_id = i.customer_id
+    GROUP BY c.country
+- id: join-002
+  category: joins
+  question: "Which 5 products had the highest revenue in Germany?"
+  order_matters: true
+  reference_sql: >
+    SELECT p.stock_code, p.description, SUM(l.line_amount) AS revenue
+    FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    JOIN dim_product p USING (stock_code)
+    WHERE i.country = 'Germany'
+    GROUP BY p.stock_code, p.description
+    ORDER BY revenue DESC, p.stock_code LIMIT 5
+- id: join-003
+  category: joins
+  question: "What was the revenue by country for product 85123A in 2011?"
+  reference_sql: >
+    SELECT i.country, SUM(l.line_amount) AS revenue FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    JOIN dim_product p USING (stock_code)
+    WHERE p.stock_code = '85123A'
+      AND i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2012-01-01'
+    GROUP BY i.country
+- id: join-004
+  category: joins
+  question: "How much revenue came from invoices shipped to a country other than the customer's home country, by home country?"
+  reference_sql: >
+    SELECT c.country AS home_country, SUM(l.line_amount) AS revenue
+    FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    JOIN dim_customer c ON c.customer_id = i.customer_id
+    WHERE i.country <> c.country
+    GROUP BY c.country
+- id: join-005
+  category: joins
+  question: "Which 10 products were bought by the most different customers?"
+  order_matters: true
+  reference_sql: >
+    SELECT p.stock_code, p.description, COUNT(DISTINCT i.customer_id) AS customers
+    FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    JOIN dim_product p USING (stock_code)
+    WHERE NOT i.is_cancellation AND i.customer_id IS NOT NULL
+    GROUP BY p.stock_code, p.description
+    ORDER BY customers DESC, p.stock_code LIMIT 10
+- id: join-006
+  category: joins
+  question: "What is the top product by revenue in each country?"
+  reference_sql: >
+    SELECT country, stock_code, description, revenue FROM (
+      SELECT i.country, p.stock_code, p.description, SUM(l.line_amount) AS revenue,
+             ROW_NUMBER() OVER (PARTITION BY i.country
+                                ORDER BY SUM(l.line_amount) DESC, p.stock_code) AS rn
+      FROM fact_invoice_line l
+      JOIN fact_invoice i USING (invoice_no)
+      JOIN dim_product p USING (stock_code)
+      GROUP BY i.country, p.stock_code, p.description
+    ) t WHERE rn = 1
+- id: join-007
+  category: joins
+  question: "How much revenue came from customers whose first purchase was in January 2010?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    JOIN dim_customer c ON c.customer_id = i.customer_id
+    WHERE c.first_purchase_date >= DATE '2010-01-01'
+      AND c.first_purchase_date < DATE '2010-02-01'
+- id: join-008
+  category: joins
+  question: "How many different products were bought by customers from Germany?"
+  reference_sql: >
+    SELECT COUNT(DISTINCT p.stock_code) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    JOIN dim_customer c ON c.customer_id = i.customer_id
+    JOIN dim_product p USING (stock_code)
+    WHERE c.country = 'Germany' AND NOT i.is_cancellation
+# Trap: counting orders with COUNT(*) or COUNT(invoice_no) after joining to lines counts lines, not orders; orders must be COUNT(DISTINCT invoice_no) while revenue is summed from the line table.
+- id: join-009
+  category: joins
+  question: "How many orders and how much revenue does each customer home country have?"
+  reference_sql: >
+    SELECT c.country,
+           COUNT(DISTINCT i.invoice_no) FILTER (WHERE NOT i.is_cancellation) AS orders,
+           SUM(l.line_amount) AS revenue
+    FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    JOIN dim_customer c ON c.customer_id = i.customer_id
+    GROUP BY c.country
+# Trap: joining lines to the invoices of customers who had a return (a second join to fact_invoice on customer_id) repeats every line once per cancellation invoice; the customers with a return are selected with IN instead.
+- id: join-010
+  category: joins
+  question: "How much revenue came from customers who also had a return, by home country?"
+  reference_sql: >
+    SELECT c.country, SUM(l.line_amount) AS revenue FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    JOIN dim_customer c ON c.customer_id = i.customer_id
+    WHERE c.customer_id IN (
+      SELECT customer_id FROM fact_invoice
+      WHERE is_cancellation AND customer_id IS NOT NULL
+    )
+    GROUP BY c.country
+# Trap: averaging line quantities, or dividing by lines, gives units per line; units per order need SUM(quantity) over COUNT(DISTINCT invoice_no), both on non-cancellation invoices.
+- id: join-011
+  category: joins
+  question: "What is the average number of units per order in each country? Round to 2 decimals."
+  reference_sql: >
+    SELECT i.country,
+           ROUND(SUM(l.quantity)::numeric / COUNT(DISTINCT i.invoice_no), 2) AS units_per_order
+    FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    JOIN dim_product p USING (stock_code)
+    WHERE NOT i.is_cancellation
+    GROUP BY i.country
+# Trap: joining lines to the list of the top product's buyers (one row per buyer-line) repeats lines for every purchase of that product; the buyers are selected with IN so each line is counted once.
+- id: join-012
+  category: joins
+  question: "How much total revenue did the buyers of our top product by revenue generate across all products?"
+  reference_sql: >
+    SELECT SUM(l.line_amount) FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    WHERE i.customer_id IN (
+      SELECT i2.customer_id FROM fact_invoice_line l2
+      JOIN fact_invoice i2 USING (invoice_no)
+      WHERE NOT i2.is_cancellation AND i2.customer_id IS NOT NULL
+        AND l2.stock_code = (
+          SELECT p.stock_code FROM fact_invoice_line l3
+          JOIN dim_product p USING (stock_code)
+          GROUP BY p.stock_code
+          ORDER BY SUM(l3.line_amount) DESC, p.stock_code LIMIT 1
+        )
+    )
+- id: join-013
+  category: joins
+  question: "Which customers bought both product 85123A and product 22423, and what is their home country?"
+  reference_sql: >
+    SELECT c.customer_id, c.country FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    JOIN dim_customer c ON c.customer_id = i.customer_id
+    JOIN dim_product p USING (stock_code)
+    WHERE NOT i.is_cancellation AND p.stock_code IN ('85123A', '22423')
+    GROUP BY c.customer_id, c.country
+    HAVING COUNT(DISTINCT p.stock_code) = 2
+# Trap: joining dim_customer to lines and averaging a customer-level figure per line weights customers by their line count; revenue per customer is summed per customer first, then averaged over customers.
+- id: join-014
+  category: joins
+  question: "What is the average revenue per customer in each home country? Round to 2 decimals."
+  reference_sql: >
+    SELECT c.country, ROUND(AVG(t.revenue), 2) AS avg_revenue_per_customer
+    FROM dim_customer c
+    JOIN (
+      SELECT i.customer_id, SUM(l.line_amount) AS revenue
+      FROM fact_invoice_line l
+      JOIN fact_invoice i USING (invoice_no)
+      WHERE i.customer_id IS NOT NULL
+      GROUP BY i.customer_id
+    ) t ON t.customer_id = c.customer_id
+    GROUP BY c.country
+- id: join-015
+  category: joins
+  question: "For product 85123A, how many different customers and how much revenue does each customer home country have?"
+  reference_sql: >
+    SELECT c.country, COUNT(DISTINCT c.customer_id) AS customers,
+           SUM(l.line_amount) AS revenue
+    FROM fact_invoice_line l
+    JOIN fact_invoice i USING (invoice_no)
+    JOIN dim_customer c ON c.customer_id = i.customer_id
+    JOIN dim_product p USING (stock_code)
+    WHERE p.stock_code = '85123A'
+    GROUP BY c.country
