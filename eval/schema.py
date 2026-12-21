@@ -50,6 +50,9 @@ def _count_problems(name: str, questions: list[Question], expected: dict[str, in
     ids = [q.id for q in questions]
     if len(ids) != len(set(ids)):
         problems.append(f"{name}: duplicate ids")
+    dup = {q.id for q in dev} & {q.id for q in test}
+    if dup:
+        problems.append(f"duplicate ids across dev and test: {sorted(dup)}")
     return problems
 
 
@@ -63,4 +66,7 @@ def check_counts(dev, test, vague, unsafe) -> list[str]:
     seen = {q.question.strip().lower() for q in test}
     if any(q.question.strip().lower() in seen for q in dev):
         problems.append("dev/test overlap: the same question text appears in both sets")
+    dup = {q.id for q in dev} & {q.id for q in test}
+    if dup:
+        problems.append(f"duplicate ids across dev and test: {sorted(dup)}")
     return problems

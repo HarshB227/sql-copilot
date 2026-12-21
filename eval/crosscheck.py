@@ -113,9 +113,7 @@ def _rev_017(df):
 @register("prod-001")
 def _prod_001(df):
     y = df[in_range(df, "2011-01-01", "2012-01-01")]
-    top = _top(y.groupby("stock_code")["line_amount"].sum(), 5)
-    names = product_names(df)
-    return [(names.get(k), v) for k, v in top.items()]
+    return _named(df, _top(y.groupby("stock_code")["line_amount"].sum(), 5))
 
 
 @register("prod-002")
@@ -181,12 +179,13 @@ def _cust_002(df):
 
 @register("cust-003")
 def _cust_003(df):
-    return rows(_top(home_country(df).value_counts(), 5).rename("customers"))
+    ordered = first_purchase(df).dropna().index  # customers with a non-cancellation invoice
+    return rows(_top(home_country(df)[ordered].value_counts(), 5).rename("customers"))
 
 
 @register("cust-006")
 def _cust_006(df):
-    fp = pd.to_datetime(first_purchase(df))
+    fp = pd.to_datetime(first_purchase(df)).dropna()
     return rows(fp.groupby(month_start(fp)).size())
 
 
@@ -390,58 +389,56 @@ def _join_015(df):
     k = _known(df)
     k = k[k["stock_code"] == "85123A"]
     home = k["customer_id"].map(home_country(df))
-    g = k.groupby(home)
-    return rows(pd.concat([g["customer_id"].nunique(), g["line_amount"].sum()], axis=1))
+    revenue = k.groupby(home)["line_amount"].sum()
+    buyers = _sales(k).groupby(home)["customer_id"].nunique().reindex(revenue.index, fill_value=0)
+    return rows(pd.concat([buyers, revenue], axis=1))
 
 
 # ------------------------------------------------- dev-set join questions
 @register("dev-034")
 def _dev_034(df):
-    k = _known(df)
+    k = _known(_sales(df))
     k = k[in_range(k, "2011-01-01", "2012-01-01")]
-    return rows(k.groupby(k["customer_id"].map(home_country(df)))["line_amount"].sum())
+    per_country = k.groupby(k["customer_id"].map(home_country(df)))["customer_id"].nunique()
+    return rows(_top(per_country, 1))
 
 
 @register("dev-035")
 def _dev_035(df):
-    home = home_country(df)
-    nl = df[df["customer_id"].map(home) == "Netherlands"]
-    top = _top(nl.groupby("stock_code")["line_amount"].sum(), 5)
-    names = product_names(df)
-    return [(names.get(k), v) for k, v in top.items()]
+    uk = set(home_country(df).loc[lambda h: h == "United Kingdom"].index)
+    r = df[df["is_cancellation"] & (df["stock_code"] == "85123A") & df["customer_id"].isin(uk)]
+    return [(-r["quantity"].sum(),)]
 
 
 @register("dev-036")
 def _dev_036(df):
-    k = _known(df)
-    k = k[(k["stock_code"] == "84879") & in_range(k, "2010-01-01", "2011-01-01")]
-    return rows(k.groupby(k["customer_id"].map(home_country(df)))["line_amount"].sum())
+    k = _known(_sales(df))
+    k = k[k["stock_code"] == "22423"]
+    return rows(k.groupby(k["customer_id"].map(home_country(df)))["customer_id"].nunique())
 
 
 @register("dev-037")
 def _dev_037(df):
-    k = _known(_sales(df))
-    k = k[in_range(k, "2011-01-01", "2012-01-01")]
-    top = _top(k.groupby("stock_code")["customer_id"].nunique(), 5)
-    names = product_names(df)
-    return [(names.get(c), v) for c, v in top.items()]
+    s = _sales(df)
+    s = s[in_range(s, "2011-01-01", "2012-01-01")]
+    return rows(_top(s.groupby("country")["stock_code"].nunique(), 1))
 
 
 @register("dev-038")
 def _dev_038(df):
     fp = pd.to_datetime(first_purchase(df))
-    ids = fp.index[fp >= "2011-01-01"]
-    k = df[df["customer_id"].isin(ids)]
-    return rows(k.groupby(k["customer_id"].map(home_country(df)))["line_amount"].sum())
+    ids = set(fp.index[(fp >= "2010-01-01") & (fp < "2011-01-01")])
+    s = _known(_sales(df))
+    s = s[in_range(s, "2011-01-01", "2012-01-01")]
+    return [(s.loc[s["customer_id"].isin(ids), "customer_id"].nunique(),)]
 
 
 @register("dev-039")
 def _dev_039(df):
-    k = _known(df)
-    home = k["customer_id"].map(home_country(df))
-    revenue = k.groupby(home)["line_amount"].sum()
-    orders = _sales(k).groupby(home)["invoice"].nunique()
-    return rows((revenue / orders).dropna().map(lambda v: round_half_up(v, 2)))
+    s = _known(_sales(df))
+    orders = s.groupby("customer_id")["invoice"].nunique()
+    repeat = orders[orders > 1]
+    return rows(repeat.groupby(home_country(df).reindex(repeat.index)).size())
 
 
 @register("dev-040")

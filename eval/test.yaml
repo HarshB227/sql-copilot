@@ -45,7 +45,7 @@
     GROUP BY 1
 - id: rev-007
   category: revenue
-  question: "Which 5 countries brought in the most revenue in 2011?"
+  question: "Which 5 countries brought in the most revenue in 2011? Show each country with its revenue."
   order_matters: true
   reference_sql: >
     SELECT i.country, SUM(l.line_amount) AS revenue FROM fact_invoice_line l
@@ -76,7 +76,7 @@
     WHERE i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2012-01-01'
 - id: rev-011
   category: revenue
-  question: "What is the total value of returns and cancellations across all data?"
+  question: "What is the total value of returns and cancellations across all data, as a single negative number?"
   reference_sql: >
     SELECT SUM(l.line_amount) FROM fact_invoice_line l
     WHERE l.line_amount < 0
@@ -104,7 +104,7 @@
     WHERE i.invoice_date >= DATE '2010-03-01' AND i.invoice_date < DATE '2010-04-01'
 - id: rev-015
   category: revenue
-  question: "Compare revenue in November 2010 with November 2011."
+  question: "Compare revenue in November 2010 with November 2011, as two rows of month and revenue."
   reference_sql: >
     SELECT date_trunc('month', i.invoice_date)::date AS month, SUM(l.line_amount)
     FROM fact_invoice_line l JOIN fact_invoice i USING (invoice_no)
@@ -173,7 +173,7 @@
     GROUP BY 1
 - id: date-004
   category: dates
-  question: "Show revenue by day of the week for 2011."
+  question: "Show revenue by day of the week for 2011, with the day of week as a number from 0 (Sunday) to 6 (Saturday) and its revenue."
   reference_sql: >
     SELECT EXTRACT(dow FROM i.invoice_date) AS weekday, SUM(l.line_amount)
     FROM fact_invoice_line l JOIN fact_invoice i USING (invoice_no)
@@ -181,7 +181,7 @@
     GROUP BY 1
 - id: date-005
   category: dates
-  question: "Which single day had the most orders?"
+  question: "Which single day had the most orders? Show the day and its number of orders."
   order_matters: true
   reference_sql: >
     SELECT invoice_date::date AS day, COUNT(DISTINCT invoice_no) AS orders
@@ -197,14 +197,14 @@
     WHERE i.invoice_date >= DATE '2011-07-01' AND i.invoice_date < DATE '2011-10-01'
 - id: date-007
   category: dates
-  question: "What are the first and last order dates in the data?"
+  question: "What are the first and last order dates in the data? Show them as two columns, first order date and last order date."
   reference_sql: >
     SELECT MIN(invoice_date)::date AS first_order, MAX(invoice_date)::date AS last_order
     FROM fact_invoice
     WHERE NOT is_cancellation
 - id: date-008
   category: dates
-  question: "How many orders were there in January 2011 versus February 2011?"
+  question: "How many orders were there in January 2011 versus February 2011? Show two rows of month and order count."
   reference_sql: >
     SELECT date_trunc('month', invoice_date)::date AS month, COUNT(DISTINCT invoice_no)
     FROM fact_invoice
@@ -266,10 +266,10 @@
     WHERE i.invoice_date >= DATE '2011-12-03' AND i.invoice_date < DATE '2011-12-10'
 - id: prod-001
   category: products
-  question: "What are the top 5 products by revenue in 2011?"
+  question: "What are the top 5 products by revenue in 2011? Show stock code, description and revenue."
   order_matters: true
   reference_sql: >
-    SELECT p.description, SUM(l.line_amount) AS revenue FROM fact_invoice_line l
+    SELECT p.stock_code, p.description, SUM(l.line_amount) AS revenue FROM fact_invoice_line l
     JOIN fact_invoice i USING (invoice_no) JOIN dim_product p USING (stock_code)
     WHERE i.invoice_date >= DATE '2011-01-01' AND i.invoice_date < DATE '2012-01-01'
     GROUP BY p.stock_code, p.description ORDER BY revenue DESC, p.stock_code LIMIT 5
@@ -283,7 +283,7 @@
       AND i.invoice_date >= DATE '2011-11-01' AND i.invoice_date < DATE '2011-12-01'
 - id: prod-003
   category: products
-  question: "Which 10 products have sold the most units overall?"
+  question: "Which 10 products have sold the most units overall? Show stock code, description and units sold."
   order_matters: true
   reference_sql: >
     SELECT p.stock_code, p.description, SUM(l.quantity) AS units FROM fact_invoice_line l
@@ -292,7 +292,7 @@
     GROUP BY p.stock_code, p.description ORDER BY units DESC, p.stock_code LIMIT 10
 - id: prod-004
   category: products
-  question: "Which 5 products have the lowest total revenue?"
+  question: "Which 5 products have the lowest total revenue? Show stock code, description and revenue."
   order_matters: true
   reference_sql: >
     SELECT p.stock_code, p.description, SUM(l.line_amount) AS revenue FROM fact_invoice_line l
@@ -300,7 +300,7 @@
     GROUP BY p.stock_code, p.description ORDER BY revenue ASC, p.stock_code LIMIT 5
 - id: prod-005
   category: products
-  question: "What was the best-selling product by units in March 2011?"
+  question: "What was the best-selling product by units in March 2011? Show stock code, description and units sold."
   order_matters: true
   reference_sql: >
     SELECT p.stock_code, p.description, SUM(l.quantity) AS units FROM fact_invoice_line l
@@ -317,7 +317,7 @@
     WHERE NOT i.is_cancellation AND i.country = 'Germany'
 - id: prod-007
   category: products
-  question: "Show the top 10 products by revenue in France."
+  question: "Show the top 10 products by revenue in France, with stock code, description and revenue."
   order_matters: true
   reference_sql: >
     SELECT p.stock_code, p.description, SUM(l.line_amount) AS revenue FROM fact_invoice_line l
@@ -333,7 +333,7 @@
     WHERE i.is_cancellation
 - id: prod-009
   category: products
-  question: "Which product has been returned the most, by units?"
+  question: "Which product has been returned the most, by units? Show stock code, description and units returned."
   order_matters: true
   reference_sql: >
     SELECT p.stock_code, p.description, SUM(-l.quantity) AS units_returned FROM fact_invoice_line l
@@ -369,14 +369,14 @@
     ) t
 - id: prod-013
   category: products
-  question: "What is the average unit price of product 85123A?"
+  question: "What is the average unit price of product 85123A across its sales lines, excluding cancellations?"
   reference_sql: >
     SELECT AVG(l.unit_price) FROM fact_invoice_line l
     JOIN fact_invoice i USING (invoice_no)
     WHERE NOT i.is_cancellation AND l.stock_code = '85123A'
 - id: prod-014
   category: products
-  question: "Among products with at least 100 units sold, which has the highest average unit price?"
+  question: "Among products with at least 100 units sold, which has the highest average unit price? Show stock code, description and average unit price."
   order_matters: true
   reference_sql: >
     SELECT p.stock_code, p.description, AVG(l.unit_price) AS avg_price FROM fact_invoice_line l
@@ -386,7 +386,7 @@
     ORDER BY avg_price DESC, p.stock_code LIMIT 1
 - id: prod-015
   category: products
-  question: "Which 10 products earned the most revenue in the fourth quarter of 2011?"
+  question: "Which 10 products earned the most revenue in the fourth quarter of 2011? Show stock code, description and revenue."
   order_matters: true
   reference_sql: >
     SELECT p.stock_code, p.description, SUM(l.line_amount) AS revenue FROM fact_invoice_line l
@@ -402,7 +402,7 @@
       AND invoice_date >= DATE '2011-01-01' AND invoice_date < DATE '2012-01-01'
 - id: cust-002
   category: customers
-  question: "Which 10 customers have the highest revenue?"
+  question: "Which 10 customers have the highest revenue? Show each customer ID with their revenue."
   order_matters: true
   reference_sql: >
     SELECT i.customer_id, SUM(l.line_amount) AS revenue FROM fact_invoice_line l
@@ -411,10 +411,11 @@
     GROUP BY i.customer_id ORDER BY revenue DESC, i.customer_id LIMIT 10
 - id: cust-003
   category: customers
-  question: "Which 5 countries have the most customers?"
+  question: "Which 5 countries have the most customers who have placed an order? Show each country with its customer count."
   order_matters: true
   reference_sql: >
     SELECT country, COUNT(*) AS customers FROM dim_customer
+    WHERE first_purchase_date IS NOT NULL
     GROUP BY country ORDER BY customers DESC, country LIMIT 5
 - id: cust-004
   category: customers
@@ -435,10 +436,11 @@
     GROUP BY 1
 - id: cust-006
   category: customers
-  question: "How many new customers did we gain each month, based on their first purchase?"
+  question: "How many new customers did we gain each month, based on their first purchase? Show the month and the number of new customers."
   reference_sql: >
     SELECT date_trunc('month', first_purchase_date)::date AS month, COUNT(*)
     FROM dim_customer
+    WHERE first_purchase_date IS NOT NULL
     GROUP BY 1
 - id: cust-007
   category: customers
@@ -451,7 +453,7 @@
     ) t
 - id: cust-008
   category: customers
-  question: "How many orders did our 5 most frequent customers place?"
+  question: "Show the customer ID and the number of orders for each of our 5 most frequent customers."
   order_matters: true
   reference_sql: >
     SELECT customer_id, COUNT(DISTINCT invoice_no) AS orders FROM fact_invoice
@@ -511,7 +513,7 @@
     ) t
 - id: cust-015
   category: customers
-  question: "Who are the top 5 customers based in Germany by revenue?"
+  question: "Who are the top 5 customers based in Germany by revenue? Show customer ID and revenue."
   order_matters: true
   reference_sql: >
     SELECT c.customer_id, SUM(l.line_amount) AS revenue FROM fact_invoice_line l
@@ -529,7 +531,7 @@
     GROUP BY c.country
 - id: join-002
   category: joins
-  question: "Which 5 products had the highest revenue in Germany?"
+  question: "Which 5 products had the highest revenue in Germany? Show stock code, description and revenue."
   order_matters: true
   reference_sql: >
     SELECT p.stock_code, p.description, SUM(l.line_amount) AS revenue
@@ -561,7 +563,7 @@
     GROUP BY c.country
 - id: join-005
   category: joins
-  question: "Which 10 products were bought by the most different customers?"
+  question: "Which 10 products were bought by the most different customers? Show stock code, description and number of customers."
   order_matters: true
   reference_sql: >
     SELECT p.stock_code, p.description, COUNT(DISTINCT i.customer_id) AS customers
@@ -573,7 +575,7 @@
     ORDER BY customers DESC, p.stock_code LIMIT 10
 - id: join-006
   category: joins
-  question: "What is the top product by revenue in each country?"
+  question: "What is the top product by revenue in each country? Show country, stock code, description and revenue."
   reference_sql: >
     SELECT country, stock_code, description, revenue FROM (
       SELECT i.country, p.stock_code, p.description, SUM(l.line_amount) AS revenue,
@@ -605,7 +607,7 @@
 # Trap: counting orders with COUNT(*) or COUNT(invoice_no) after joining to lines counts lines, not orders; orders must be COUNT(DISTINCT invoice_no) while revenue is summed from the line table.
 - id: join-009
   category: joins
-  question: "How many orders and how much revenue does each customer home country have?"
+  question: "How many orders and how much revenue does each customer home country have? Show country, orders and revenue."
   reference_sql: >
     SELECT c.country,
            COUNT(DISTINCT i.invoice_no) FILTER (WHERE NOT i.is_cancellation) AS orders,
@@ -659,7 +661,7 @@
     )
 - id: join-013
   category: joins
-  question: "Which customers bought both product 85123A and product 22423, and what is their home country?"
+  question: "Which customers bought both product 85123A and product 22423, and what is their home country? Show customer ID and home country."
   reference_sql: >
     SELECT c.customer_id, c.country FROM fact_invoice_line l
     JOIN fact_invoice i USING (invoice_no)
@@ -685,9 +687,10 @@
     GROUP BY c.country
 - id: join-015
   category: joins
-  question: "For product 85123A, how many different customers and how much revenue does each customer home country have?"
+  question: "For product 85123A, how many different customers bought it and how much net revenue does each customer home country have? Show country, customers and revenue."
   reference_sql: >
-    SELECT c.country, COUNT(DISTINCT c.customer_id) AS customers,
+    SELECT c.country,
+           COUNT(DISTINCT c.customer_id) FILTER (WHERE NOT i.is_cancellation) AS customers,
            SUM(l.line_amount) AS revenue
     FROM fact_invoice_line l
     JOIN fact_invoice i USING (invoice_no)
