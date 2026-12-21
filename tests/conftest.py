@@ -27,3 +27,12 @@ def mini_raw(test_engine):
 
     load_file(MINI, test_engine)
     return test_engine
+
+
+@pytest.fixture(scope="session")
+def mini_db(mini_raw):
+    from app.config import TRANSFORM_SQL
+    from app.db import run_sql_file
+
+    run_sql_file(mini_raw, TRANSFORM_SQL)
+    return mini_raw
