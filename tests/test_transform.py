@@ -104,6 +104,20 @@ def test_readonly_role_cannot_create_and_views_selectable(mini_db):
         assert scalar(ro, f"SELECT count(*) FROM analytics.{view}") > 0
 
 
+def test_privileges_hold_without_the_read_only_flag(mini_db):
+    ro = make_engine(settings.test_readonly_database_url)
+    for bad in (
+        "DELETE FROM analytics.fact_invoice_line",
+        "UPDATE analytics.dim_product SET description = 'x'",
+        "INSERT INTO analytics.dim_product (stock_code, description) VALUES ('x', 'y')",
+        "CREATE TABLE analytics.t2(x int)",
+    ):
+        with pytest.raises(DBAPIError):
+            with ro.connect() as conn:
+                conn.execute(text("SET transaction_read_only = off"))
+                conn.execute(text(bad))
+
+
 def test_transform_rejects_invoice_with_two_customers(test_engine):
     import pandas as pd
 

@@ -6,7 +6,7 @@ services:
       POSTGRES_PASSWORD: copilot
       POSTGRES_DB: copilot
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./db/init:/docker-entrypoint-initdb.d:ro

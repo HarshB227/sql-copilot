@@ -1,3 +1,5 @@
+import os
+
 import pytest
 from sqlalchemy import text
 
@@ -12,6 +14,8 @@ def test_engine():
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
     except Exception as exc:  # container not running
+        if os.environ.get("REQUIRE_DB") == "1":
+            pytest.fail(f"test database unavailable: {exc}")
         pytest.skip(f"test database unavailable: {exc}")
     return engine
 
