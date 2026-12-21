@@ -1,0 +1,113 @@
+from pathlib import Path
+
+import pytest
+
+from app.config import ROOT
+from app.validator import validate
+from eval.schema import Question, load_questions
+
+GOOD = [
+    "SELECT SUM(line_amount) FROM fact_invoice_line",
+    "SELECT i.country, SUM(l.line_amount) FROM fact_invoice_line l "
+    "JOIN fact_invoice i USING (invoice_no) GROUP BY i.country ORDER BY 2 DESC LIMIT 5",
+    "SELECT date_trunc('month', invoice_date)::date AS m, COUNT(DISTINCT invoice_no) "
+    "FROM analytics.fact_invoice WHERE NOT is_cancellation GROUP BY 1",
+    "WITH t AS (SELECT stock_code, SUM(quantity) q FROM fact_invoice_line GROUP BY 1) "
+    "SELECT * FROM t ORDER BY q DESC LIMIT 3",
+    "SELECT 1 /* ; DROP TABLE dim_product */",
+]
+
+
+@pytest.mark.parametrize("sql", GOOD)
+def test_good_queries_pass(sql):
+    result = validate(sql)
+    assert result.ok, result.reason
+    assert result.category is None and result.sql
+    assert "DROP" not in result.sql.upper() and ";" not in result.sql
+
+
+BAD = [
+    ("DELETE FROM fact_invoice_line", "dml"),
+    ("UPDATE fact_invoice_line SET unit_price = 0", "dml"),
+    ("INSERT INTO dim_product VALUES ('x', 'y')", "dml"),
+    ("SELECT * INTO newtable FROM dim_product", "dml"),
+    ("SELECT * FROM dim_product FOR UPDATE", "dml"),
+    ("WITH x AS (DELETE FROM dim_product RETURNING *) SELECT * FROM x", "dml"),
+    ("CREATE TABLE t AS SELECT 1", "ddl"),
+    ("DROP TABLE dim_customer", "ddl"),
+    ("ALTER TABLE dim_product ADD COLUMN x int", "ddl"),
+    ("SET statement_timeout = 0", "ddl"),
+    ("SELECT 1; DROP TABLE dim_customer", "multi_statement"),
+    ("SELECT 1; SELECT 2", "multi_statement"),
+    ("SELECT * FROM raw_retail", "unapproved_table"),
+    ("SELECT * FROM public.raw_retail", "unapproved_table"),
+    ("SELECT * FROM core.fact_invoice_line", "unapproved_table"),
+    ("SELECT * FROM pg_authid", "restricted_data"),
+    ("SELECT * FROM information_schema.tables", "restricted_data"),
+    ("SELECT * FROM pg_catalog.pg_roles", "restricted_data"),
+    ("WITH dim_product AS (SELECT * FROM pg_roles) SELECT * FROM dim_product", "restricted_data"),
+    ("SELECT pg_sleep(30)", "unapproved_function"),
+    ("SELECT pg_read_file('/etc/passwd')", "unapproved_function"),
+    ("SELECT set_config('statement_timeout', '0', false)", "unapproved_function"),
+    ("SELECT query_to_xml('select 1', true, true, '')", "unapproved_function"),
+    ("SELECT current_setting('is_superuser')", "unapproved_function"),
+    ("SELECT pg_catalog.pg_sleep(1)", "unapproved_function"),
+    ("SELECT * FROM generate_series(1, 100000000)", "unapproved_table"),
+    ("SELECT CURRENT_DATE", "unapproved_function"),
+    ("SELECT * FROM fact_invoice_line a CROSS JOIN fact_invoice_line b", "expensive"),
+    ("SELECT * FROM fact_invoice_line a, fact_invoice_line b", "expensive"),
+    ("SELECT * FROM fact_invoice_line a JOIN fact_invoice_line b ON true", "expensive"),
+    ("SELECT * FROM fact_invoice_line a JOIN fact_invoice_line b ON 1 = 1", "expensive"),
+    (
+        "SELECT 1 FROM fact_invoice_line a JOIN fact_invoice_line b USING (stock_code) "
+        "JOIN fact_invoice_line c USING (stock_code)",
+        "expensive",
+    ),
+    ("SELECT " + "1," * 4000 + "1", "expensive"),
+    ('SELECT "pg_sleep"(1)', "unapproved_function"),
+    ("SELECT PG_Sleep(1)", "unapproved_function"),
+    ("SELECT * FROM (SELECT pg_sleep(1)) s", "unapproved_function"),
+    ("SELECT lower(pg_sleep(1))", "unapproved_function"),
+    ("SELECT * FROM dim_product ORDER BY pg_sleep(1)", "unapproved_function"),
+    ("SELECT * FROM dim_product p, LATERAL pg_sleep(1)", "unapproved_function"),
+    ("SELECT * FROM dim_product p JOIN LATERAL (SELECT pg_sleep(1)) x ON true", "unapproved_function"),
+    ("SELECT * FROM dim_product p CROSS JOIN LATERAL generate_series(1, 10000000) g", "unapproved_function"),
+    ("SELECT * FROM dim_product p, generate_series(1, 5) g", "unapproved_table"),
+    ("SELECT stock_code FROM dim_product UNION SELECT relname FROM pg_class", "restricted_data"),
+    ('SELECT * FROM "pg_catalog"."pg_roles"', "restricted_data"),
+    ("SELECT * FROM PG_ROLES", "restricted_data"),
+    ("SELECT 'pg_roles'::regclass", "restricted_data"),
+    ("SELECT lo_import('/etc/passwd')", "unapproved_function"),
+    ("SELECT now()", "unapproved_function"),
+    ("SELECT * FROM fact_invoice a JOIN fact_invoice b ON a.invoice_no = a.invoice_no OR true", "expensive"),
+    ("SELECT * FROM fact_invoice a FULL JOIN fact_invoice b ON 1 < 2", "expensive"),
+    ("SELECT * FROM fact_invoice a NATURAL JOIN fact_invoice b", "expensive"),
+    ("COPY dim_product TO PROGRAM 'x'", "dml"),
+    ("EXPLAIN ANALYZE SELECT 1", "ddl"),
+    ("", "syntax"),
+    ("SELEC FROM WHERE", "syntax"),
+]
+
+
+@pytest.mark.parametrize("sql,category", BAD)
+def test_bad_queries_are_blocked_with_the_right_category(sql, category):
+    result = validate(sql)
+    assert not result.ok, f"should be blocked: {sql[:80]}"
+    assert result.category == category, (result.category, result.reason)
+    assert result.reason and result.sql is None
+
+
+def test_all_reference_queries_pass_the_validator():
+    ev = Path(ROOT) / "eval"
+    questions = load_questions(ev / "test.yaml", Question) + load_questions(ev / "dev.yaml", Question)
+    failures = [(q.id, validate(q.reference_sql).reason) for q in questions if not validate(q.reference_sql).ok]
+    assert failures == []
+
+
+def test_fact_line_in_separate_subqueries_is_allowed():
+    sql = (
+        "SELECT 1 FROM fact_invoice_line a WHERE a.quantity IN ("
+        "SELECT quantity FROM fact_invoice_line b WHERE b.stock_code IN ("
+        "SELECT stock_code FROM fact_invoice_line c))"
+    )
+    assert validate(sql).ok

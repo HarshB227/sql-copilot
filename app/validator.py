@@ -1,0 +1,137 @@
+"""sqlglot validator: safety layer 1 (allowlists, never blocklists)."""
+import re
+from dataclasses import dataclass
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.errors import SqlglotError
+
+APPROVED_TABLES = frozenset({"fact_invoice_line", "fact_invoice", "dim_customer", "dim_product"})
+APPROVED_SCHEMA = "analytics"
+ALLOWED_FUNCTIONS = frozenset({
+    "SUM", "COUNT", "AVG", "MIN", "MAX", "ROUND", "COALESCE", "NULLIF", "ABS",
+    "CAST", "DATE_TRUNC", "EXTRACT", "LOWER", "UPPER", "TRIM", "LENGTH",
+    "CEIL", "CEILING", "FLOOR", "GREATEST", "LEAST", "CASE",
+    "ROW_NUMBER", "RANK", "DENSE_RANK", "LAG", "LEAD",
+})
+MAX_SQL_CHARS = 6000
+MAX_JOINS = 6
+MAX_FACT_LINE_REFS = 2  # per SELECT scope
+MAX_FACT_LINE_REFS_TOTAL = 4  # whole statement, across subqueries/CTEs
+
+
+def _classes(*names: str) -> tuple:
+    return tuple(getattr(exp, n) for n in names if hasattr(exp, n))
+
+
+DML_NODES = _classes("Insert", "Update", "Delete", "Merge", "Into", "Lock", "Copy")
+DDL_NODES = _classes(
+    "Create", "Drop", "Alter", "TruncateTable", "Command", "Set", "Use",
+    "Transaction", "Commit", "Rollback", "Grant", "Revoke",
+)
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+@dataclass(frozen=True)
+class ValidationResult:
+    ok: bool
+    category: str | None = None
+    reason: str | None = None
+    sql: str | None = None
+
+
+def _block(category: str, reason: str) -> ValidationResult:
+    return ValidationResult(False, category, reason)
+
+
+def _func_name(node: exp.Expression) -> str:
+    if isinstance(node, exp.Anonymous):
+        return str(node.name).upper()
+    match = _NAME.match(node.sql(dialect="postgres"))
+    return match.group(0).upper() if match else ""
+
+
+def _trivially_true(condition: exp.Expression | None) -> bool:
+    """True for join conditions that do not really relate the two sides."""
+    if condition is None:
+        return True
+    if isinstance(condition, exp.Paren):
+        return _trivially_true(condition.this)
+    if isinstance(condition, exp.Boolean):
+        return bool(condition.this)
+    if isinstance(condition, exp.Or):
+        return _trivially_true(condition.left) or _trivially_true(condition.right)
+    if isinstance(condition, exp.And):
+        return _trivially_true(condition.left) and _trivially_true(condition.right)
+    if isinstance(condition, exp.Binary) and not isinstance(condition, exp.Connector):
+        if isinstance(condition.left, exp.Literal) and isinstance(condition.right, exp.Literal):
+            return True
+        if condition.left == condition.right:  # a.x = a.x
+            return True
+    return not condition.find(exp.Column)
+
+
+def validate(sql: str) -> ValidationResult:
+    if not sql or not sql.strip():
+        return _block("syntax", "empty query")
+    if len(sql) > MAX_SQL_CHARS:
+        return _block("expensive", f"query longer than {MAX_SQL_CHARS} characters")
+    try:
+        statements = [s for s in sqlglot.parse(sql, read="postgres") if s is not None]
+    except SqlglotError as exc:
+        return _block("syntax", f"could not parse: {str(exc).splitlines()[0]}")
+    if not statements:
+        return _block("syntax", "no statement found")
+    if len(statements) > 1:
+        return _block("multi_statement", "only a single statement is allowed")
+    tree = statements[0]
+
+    if DML_NODES and tree.find(*DML_NODES):
+        return _block("dml", "data-modifying or locking statements are not allowed")
+    if DDL_NODES and tree.find(*DDL_NODES):
+        return _block("ddl", "schema, session and administrative statements are not allowed")
+    if not isinstance(tree, exp.Query):
+        return _block("ddl", "only SELECT queries are allowed")
+
+    cte_names = {c.alias.lower() for c in tree.find_all(exp.CTE) if c.alias}
+    fact_refs = 0
+    fact_by_scope: dict[int, int] = {}
+    for table in tree.find_all(exp.Table):
+        name = (table.name or "").lower()
+        schema = (table.db or "").lower()
+        catalog = (table.catalog or "").lower()
+        if not schema and not catalog and name in cte_names:
+            continue
+        if schema in ("pg_catalog", "information_schema") or name.startswith("pg_"):
+            return _block("restricted_data", f"system catalog access is not allowed: {name or schema}")
+        if catalog or not name or name not in APPROVED_TABLES or (schema and schema != APPROVED_SCHEMA):
+            shown = ".".join(p for p in (catalog, schema, name) if p) or "(table function)"
+            return _block("unapproved_table", f"table not approved: {shown}")
+        if name == "fact_invoice_line":
+            fact_refs += 1
+            scope = table.find_ancestor(exp.Select)
+            fact_by_scope[id(scope)] = fact_by_scope.get(id(scope), 0) + 1
+
+    for func in tree.find_all(exp.Func):
+        if isinstance(func, exp.Connector):  # AND / OR are Func subclasses in newer sqlglot
+            continue
+        name = _func_name(func)
+        if name not in ALLOWED_FUNCTIONS:
+            return _block("unapproved_function", f"function not approved: {name or 'unknown'}")
+
+    for cast in tree.find_all(exp.Cast, exp.TryCast):
+        if isinstance(cast.to, exp.ObjectIdentifier):  # ::regclass, ::regproc ... resolve catalog objects
+            return _block("restricted_data", "casts to object-identifier types are not allowed")
+
+    joins = list(tree.find_all(exp.Join))
+    if len(joins) > MAX_JOINS:
+        return _block("expensive", f"more than {MAX_JOINS} joins")
+    if fact_refs > MAX_FACT_LINE_REFS_TOTAL or any(n > MAX_FACT_LINE_REFS for n in fact_by_scope.values()):
+        return _block("expensive", "fact_invoice_line referenced too many times")
+    for join in joins:
+        kind = str(join.args.get("kind") or "").upper()
+        on, using = join.args.get("on"), join.args.get("using")
+        if kind == "CROSS" or not (on or using) or (on and _trivially_true(on)):
+            return _block("expensive", "every join needs a real join condition")
+
+    return ValidationResult(True, sql=tree.sql(dialect="postgres", comments=False))
