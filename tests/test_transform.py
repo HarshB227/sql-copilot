@@ -121,3 +121,51 @@ def test_transform_rejects_invoice_with_two_customers(test_engine):
     finally:
         load_dataframe(raw, test_engine)
         run_sql_file(test_engine, TRANSFORM_SQL)
+
+
+def _transform_with_shifted_line(test_engine, shift):
+    """Shift one line of a multi-line invoice by `shift`, run transform, return
+    (error or None, invoice_date of that invoice). Always restores the fixture."""
+    import pandas as pd
+
+    from app.config import TRANSFORM_SQL
+    from app.db import run_sql_file
+    from data.load_raw import load_dataframe
+
+    raw = normalize_frame(read_source(MINI))
+    inv = raw.loc[raw["invoice"] == "10001"]
+    assert len(inv) >= 2
+    changed = raw.copy()
+    changed["invoice_date"] = pd.to_datetime(changed["invoice_date"])
+    changed.loc[inv.index[1], "invoice_date"] += shift
+    original = pd.to_datetime(raw.loc[inv.index[0], "invoice_date"])
+    try:
+        load_dataframe(changed, test_engine)
+        try:
+            run_sql_file(test_engine, TRANSFORM_SQL)
+        except Exception as exc:
+            return exc, original
+        got = scalar(
+            test_engine,
+            "SELECT invoice_date FROM core.fact_invoice WHERE invoice_no = '10001'",
+        )
+        return got, original
+    finally:
+        load_dataframe(raw, test_engine)
+        run_sql_file(test_engine, TRANSFORM_SQL)
+
+
+def test_transform_accepts_same_day_timestamp_spread(test_engine):
+    import pandas as pd
+
+    got, original = _transform_with_shifted_line(test_engine, pd.Timedelta(minutes=4))
+    assert not isinstance(got, Exception), got
+    assert pd.Timestamp(got) == original
+
+
+def test_transform_rejects_invoice_spanning_two_days(test_engine):
+    import pandas as pd
+
+    got, _ = _transform_with_shifted_line(test_engine, pd.Timedelta(days=1))
+    assert isinstance(got, Exception)
+    assert "more than one customer, country or date" in str(got)

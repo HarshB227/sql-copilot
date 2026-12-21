@@ -68,7 +68,7 @@ BEGIN
         SELECT 1 FROM core.clean_lines GROUP BY invoice
         HAVING count(DISTINCT customer_id) > 1
             OR count(DISTINCT country) > 1
-            OR count(DISTINCT invoice_date) > 1
+            OR count(DISTINCT invoice_date::date) > 1
     ) THEN
         RAISE EXCEPTION 'invoice has more than one customer, country or date';
     END IF;
