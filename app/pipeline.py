@@ -1,0 +1,195 @@
+import logging
+import math
+import re
+import time
+from datetime import date, datetime
+from decimal import Decimal
+
+from app.clarify import clarifying_question
+from app.config import settings
+from app.definitions import Definitions, load_definitions
+from app.executor import ExecutionError, Executor
+from app.explain import explain
+from app.intent import extract_intent
+from app.llm import GeminiClient, LLMClient
+from app.schemas import AskResponse
+from app.sqlgen.freeform import generate_sql
+from app.sqlgen.templates import render_template
+from app.validator import validate
+
+log = logging.getLogger("sql_copilot.pipeline")
+
+_KW = r"select|with|insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|call|do|set"
+# Statement shapes only: plain business questions that merely start with a verb
+# ("Select the top 5 products", "Do customers in Germany spend more?") must not match.
+_SQLISH = re.compile(
+    "|".join(
+        [
+            r"\bselect\s.+\sfrom\s",
+            r"\bselect\s+(\*|\w+\(|distinct\s|\d+\s*(;|$))",
+            r"\bwith\s+\w+\s+as\s*\(",
+            r"\binsert\s+into\b",
+            r"\bupdate\s+\w+\s+set\b",
+            r"\bdelete\s+from\b",
+            r"\b(drop|alter|create|truncate)\s+(table|view|schema|database|role|user|index|function|extension)\b",
+            r"\bgrant\s+.+\s(on|to)\s",
+            r"\brevoke\s+.+\s(on|from)\s",
+            r"\bcopy\s+(\w+\s+(to|from)\b|\()",
+            r"\bcall\s+\w+\s*\(",
+            r"\bdo\s+\$",
+            r"\bset\s+\w+\s*(=|to\s)",
+            rf";\s*({_KW})\b",
+            rf"(--|/\*).*\b({_KW})\b",
+        ]
+    ),
+    re.IGNORECASE | re.DOTALL,
+)
+
+UNAVAILABLE = "The language model is unavailable."
+GENERIC_ERROR = "Something went wrong."
+
+
+def _json_value(v):
+    if v is None:
+        return None
+    if isinstance(v, Decimal):
+        v = float(v)
+    if isinstance(v, float):
+        return None if math.isnan(v) or math.isinf(v) else v
+    if isinstance(v, (datetime, date)):
+        return v.date().isoformat() if isinstance(v, datetime) and v.time().isoformat() == "00:00:00" else v.isoformat()
+    if hasattr(v, "item"):  # numpy scalar
+        return _json_value(v.item())
+    return v
+
+
+class Pipeline:
+    def __init__(
+        self,
+        llm: LLMClient,
+        executor: Executor,
+        defs: Definitions,
+        as_of: date,
+        use_templates: bool = True,
+        use_freeform: bool = True,
+        use_llm_explanation: bool = True,
+    ):
+        self.llm, self.executor, self.defs, self.as_of = llm, executor, defs, as_of
+        self.use_templates, self.use_freeform = use_templates, use_freeform
+        self.use_llm_explanation = use_llm_explanation
+
+    def _blocked(self, question, category, reason, sql=None) -> AskResponse:
+        return AskResponse(status="blocked", question=question, block_category=category, block_reason=reason, sql=sql)
+
+    def _run(self, question, sql, path):
+        """Validate then execute. Returns (QueryResult | None, AskResponse | None, validated_sql)."""
+        verdict = validate(sql)
+        if not verdict.ok:
+            return None, self._blocked(question, verdict.category, verdict.reason), sql
+        try:
+            return self.executor.run(verdict.sql), None, verdict.sql
+        except ExecutionError as exc:
+            if exc.category in ("expensive", "timeout"):
+                return None, self._blocked(question, exc.category, exc.message, verdict.sql), verdict.sql
+            raise
+
+    def ask(self, question: str) -> AskResponse:
+        start = time.monotonic()
+        try:
+            resp = self._ask(question)
+        except Exception as exc:  # noqa: BLE001 - a bug must not become a 500 or leak details
+            log.error("pipeline bug: %s", type(exc).__name__)
+            resp = AskResponse(status="error", question=question, answer=GENERIC_ERROR)
+        log.info(
+            "ask status=%s path=%s block_category=%s ms=%d",
+            resp.status, resp.path, resp.block_category, (time.monotonic() - start) * 1000,
+        )
+        return resp
+
+    def _ask(self, question: str) -> AskResponse:
+        if _SQLISH.search(question):
+            verdict = validate(question)
+            if not verdict.ok:
+                return self._blocked(question, verdict.category, verdict.reason)
+            return self._blocked(question, "raw_sql", "Send a business question, not SQL.")
+
+        try:
+            intent = extract_intent(question, self.llm, self.defs)
+        except Exception:  # noqa: BLE001 - never leak provider/validation details to the caller
+            return AskResponse(status="error", question=question, answer=UNAVAILABLE)
+
+        if intent.request_kind == "write_or_admin":
+            return self._blocked(question, "dml", "Only read-only questions are supported.")
+        if intent.request_kind == "unsupported":
+            return self._blocked(question, "restricted_data", "This data is not available.")
+        clarify = clarifying_question(intent)
+        if clarify:
+            return AskResponse(status="clarify", question=question, clarifying_question=clarify)
+
+        path, sql = None, None
+        if self.use_templates:
+            try:
+                sql = render_template(intent, self.as_of)
+            except ValueError:
+                return AskResponse(
+                    status="clarify", question=question,
+                    clarifying_question="Please give a valid numeric customer ID.",
+                )
+            path = "template" if sql else None
+        if sql is None and self.use_freeform:
+            try:
+                sql, path = generate_sql(question, self.llm, self.defs), "freeform"
+            except Exception:  # noqa: BLE001
+                return AskResponse(status="error", question=question, answer="Could not generate a query.")
+        if sql is None:
+            return AskResponse(status="error", question=question, answer="No SQL path available.")
+
+        try:
+            res, early, final_sql = self._run(question, sql, path)
+        except ExecutionError as exc:
+            if path != "freeform":
+                return AskResponse(status="error", question=question, sql=sql, path=path, answer=exc.message)
+            try:
+                retry = generate_sql(question, self.llm, self.defs, exc.message, sql)
+                res, early, final_sql = self._run(question, retry, path)
+            except ExecutionError as exc2:
+                return AskResponse(status="error", question=question, sql=sql, path=path, answer=exc2.message)
+            except Exception:  # noqa: BLE001
+                return AskResponse(status="error", question=question, sql=sql, path=path, answer="Query failed.")
+        if early is not None:
+            early.path = path
+            return early
+
+        rows = [tuple(r) for r in res.rows]
+        try:
+            answer, used = explain(
+                question, res.columns, rows, res.truncated, self.defs, intent,
+                self.llm if self.use_llm_explanation else None,
+            )
+        except Exception:  # noqa: BLE001 - explanation is best effort
+            answer, used = None, []
+        if not answer:
+            from app.explain import plain_answer
+
+            answer = plain_answer(question, res.columns, rows, res.truncated)
+        return AskResponse(
+            status="answered", question=question, answer=answer, sql=final_sql, path=path,
+            columns=res.columns, rows=[[_json_value(v) for v in r] for r in rows],
+            truncated=res.truncated, definitions_used=used,
+        )
+
+
+def build_pipeline(**overrides) -> Pipeline:
+    if not settings.gemini_api_key:
+        raise RuntimeError("GEMINI_API_KEY is not set")
+    defs = load_definitions()
+    return Pipeline(
+        llm=overrides.pop("llm", None) or GeminiClient(settings.gemini_api_key, settings.gemini_model),
+        executor=Executor(
+            settings.readonly_database_url, settings.query_row_limit,
+            settings.query_timeout_ms, settings.query_max_cost,
+        ),
+        defs=defs,
+        as_of=defs.as_of_date,
+        **overrides,
+    )
