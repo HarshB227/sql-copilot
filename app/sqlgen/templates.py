@@ -10,7 +10,7 @@ MEASURES = {
     "orders": "COUNT(DISTINCT i.invoice_no) FILTER (WHERE NOT i.is_cancellation)",
     "unique_customers": "COUNT(DISTINCT i.customer_id)",
     "ordering_customers": "COUNT(DISTINCT i.customer_id) FILTER (WHERE NOT i.is_cancellation)",
-    "units_sold": "SUM(l.quantity)",
+    "units_sold": "SUM(l.quantity) FILTER (WHERE NOT i.is_cancellation)",
 }
 # dimension -> (select list, group/order expressions, order names)
 DIMENSIONS = {
@@ -57,10 +57,12 @@ def render_template(intent: Intent, as_of: date) -> str | None:
             where.append(f"i.country = {_quote(f.value)}")
         elif f.field == "stock_code":
             where.append(f"l.stock_code = {_quote(f.value)}")
-        else:  # customer_id
+        elif f.field == "customer_id":
             if not f.value.isdigit():
                 raise ValueError(f"customer_id must be numeric, got {f.value!r}")
             where.append(f"i.customer_id = {int(f.value)}")
+        else:
+            raise ValueError(f"unsupported filter field {f.field!r}")
     if "customer" in intent.group_by:
         where.append("i.customer_id IS NOT NULL")
     start, end = resolve_period(intent.period, as_of)

@@ -100,3 +100,27 @@ def test_template_results_equal_the_hand_written_query_on_the_mini_database(mini
 def test_top_n_puts_null_measures_last_and_is_deterministic():
     sql = sql_for(measure="gross_revenue", group_by=["country"], top_n=3)
     assert "ORDER BY gross_revenue DESC NULLS LAST, country" in sql
+
+
+def test_units_sold_excludes_cancellation_lines():
+    sql = sql_for(measure="units_sold")
+    assert "SUM(l.quantity) FILTER (WHERE NOT i.is_cancellation)" in sql
+
+
+@pytest.mark.db
+def test_units_sold_excludes_cancellations_on_the_mini_database(mini_db):
+    ex = Executor(settings.test_readonly_database_url)
+    got = ex.run(sql_for(measure="units_sold", group_by=["product"])).rows
+    ref = ex.run(
+        "SELECT l.stock_code, p.description, SUM(l.quantity) FROM fact_invoice_line l "
+        "JOIN fact_invoice i USING (invoice_no) JOIN dim_product p USING (stock_code) "
+        "WHERE NOT i.is_cancellation GROUP BY l.stock_code, p.description"
+    ).rows
+    assert results_match_lenient(ref, [r for r in got if r[2] is not None])
+    all_units = ex.run("SELECT SUM(quantity) FROM fact_invoice_line").rows[0][0]
+    kept = ex.run(sql_for(measure="units_sold")).rows[0][0]
+    cancelled = ex.run(
+        "SELECT SUM(l.quantity) FROM fact_invoice_line l JOIN fact_invoice i USING (invoice_no) "
+        "WHERE i.is_cancellation"
+    ).rows[0][0]
+    assert cancelled is not None and cancelled < 0 and kept == all_units - cancelled
