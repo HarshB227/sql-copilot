@@ -88,3 +88,36 @@ def test_readonly_role_sees_only_analytics(mini_db):
         with pytest.raises(DBAPIError):
             with ro.connect() as conn:
                 conn.execute(text(bad))
+
+
+def test_readonly_role_cannot_create_and_views_selectable(mini_db):
+    ro = make_engine(settings.test_readonly_database_url)
+    for bad in (
+        "CREATE TEMP TABLE t(x int)",
+        "CREATE TABLE public.t(x int)",
+        "CREATE TABLE analytics.t(x int)",
+    ):
+        with pytest.raises(DBAPIError):
+            with ro.connect() as conn:
+                conn.execute(text(bad))
+    for view in ("dim_product", "fact_invoice", "dim_customer", "fact_invoice_line"):
+        assert scalar(ro, f"SELECT count(*) FROM analytics.{view}") > 0
+
+
+def test_transform_rejects_invoice_with_two_customers(test_engine):
+    import pandas as pd
+
+    from app.config import TRANSFORM_SQL
+    from app.db import run_sql_file
+    from data.load_raw import load_dataframe
+
+    raw = normalize_frame(read_source(MINI))
+    bad = raw.iloc[[0]].copy()
+    bad["customer_id"] = "99999"
+    try:
+        load_dataframe(pd.concat([raw, bad], ignore_index=True), test_engine)
+        with pytest.raises(Exception, match="more than one customer"):
+            run_sql_file(test_engine, TRANSFORM_SQL)
+    finally:
+        load_dataframe(raw, test_engine)
+        run_sql_file(test_engine, TRANSFORM_SQL)

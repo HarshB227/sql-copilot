@@ -60,6 +60,20 @@ SELECT invoice, stock_code, quantity, price
 FROM core.clean_lines
 ORDER BY invoice, stock_code, quantity;
 
+-- Guard: fact_invoice takes min() per invoice, valid only if each invoice has
+-- a single customer, country and date.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM core.clean_lines GROUP BY invoice
+        HAVING count(DISTINCT customer_id) > 1
+            OR count(DISTINCT country) > 1
+            OR count(DISTINCT invoice_date) > 1
+    ) THEN
+        RAISE EXCEPTION 'invoice has more than one customer, country or date';
+    END IF;
+END $$;
+
 DROP TABLE core.clean_lines;
 
 CREATE VIEW analytics.dim_product AS
@@ -73,6 +87,7 @@ CREATE VIEW analytics.fact_invoice_line AS
     SELECT line_id, invoice_no, stock_code, quantity, unit_price, line_amount
     FROM core.fact_invoice_line;
 
+REVOKE ALL ON SCHEMA core FROM PUBLIC;
 REVOKE ALL ON SCHEMA public FROM copilot_ro;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM copilot_ro;
 GRANT USAGE ON SCHEMA analytics TO copilot_ro;
