@@ -123,3 +123,48 @@ def test_explain_prompt_shape_and_question_collapse():
 def test_explain_returns_definitions_used():
     _, used = explain("q", ["revenue"], [(1.0,)], False, DEFS, Intent(measure="revenue"), None)
     assert any("Net revenue" in line for line in used)
+
+
+def test_huge_values_never_crash():
+    from decimal import Decimal as D
+
+    for big in (1e30, D("1234567890123456789012345678.55")):
+        cols, rows = ["revenue"], [(big,)]
+        assert numbers_supported("Revenue was 5.", cols, rows) is False
+        assert plain_answer("q", cols, rows, False)
+        llm = ScriptedLLM(texts={("EXPLAIN", "q"): "Revenue was 5.00 and about 1,234,567,890,123,456,789,012,345,679."})
+        assert explain("q", cols, rows, False, DEFS, None, llm)[0] == plain_answer("q", cols, rows, False)
+    assert numbers_supported("Revenue 1,234,567,890,123,456,789,012,345,678.55", ["r"], [(D("1234567890123456789012345678.55"),)])
+
+
+def test_explain_survives_verification_errors(monkeypatch):
+    import app.explain as ex
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(ex, "numbers_supported", boom)
+    llm = ScriptedLLM(texts={("EXPLAIN", "q"): "Revenue 1,000.00."})
+    assert ex.explain("q", ["revenue"], [(1000.0,)], False, DEFS, None, llm)[0] == plain_answer("q", ["revenue"], [(1000.0,)], False)
+
+
+def test_product_codes_in_text():
+    cols, rows = ["stock_code", "description", "units"], [("85123A", "WHITE HANGING HEART T-LIGHT HOLDER", 100), ("22423", "REGENCY CAKESTAND 3 TIER", 50)]
+    assert numbers_supported("Top item is 85123A with 100 units.", cols, rows)
+    assert numbers_supported("SKU 85123a sold 100.", cols, rows)
+    assert numbers_supported("Item 22423 sold 50 units, and 85123A sold 100.", cols, rows)
+    assert not numbers_supported("Item 99999B sold 100.", cols, rows)
+    assert not numbers_supported("Item 85124A sold 100.", cols, rows)  # digits not in any cell
+
+
+def test_ranges_and_negative_numbers():
+    cols, rows = ["a", "b"], [(10, 20)]
+    assert numbers_supported("Between 10-20 units.", cols, rows)
+    assert not numbers_supported("Between 10-25 units.", cols, rows)
+    assert numbers_supported("Change of -10.", cols, [(-10, 20)])
+    assert not numbers_supported("Change of -10.", cols, rows)
+
+
+def test_truncation_wording():
+    assert "(showing the first 200 rows)" in plain_answer("q", ["c", "n"], [("UK", 3)] * 200, True)
+    assert "(showing the first 1 row)" in plain_answer("q", ["c", "n"], [("UK", 3)], True)

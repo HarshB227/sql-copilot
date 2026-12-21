@@ -84,7 +84,8 @@ def _label(name: str) -> str:
 def plain_answer(question: str, columns, rows, truncated: bool) -> str:
     if not rows:
         return "No rows matched this question."
-    tail = f" (showing the first {len(rows)} rows only)" if truncated else ""
+    noun = "row" if len(rows) == 1 else "rows"
+    tail = f" (showing the first {len(rows)} {noun})" if truncated else ""
     if len(rows) == 1 and len(columns) == 1:
         return f"{_label(columns[0]).capitalize()} is {_fmt(columns[0], rows[0][0])}.{tail}"
     first = ", ".join(f"{_label(c)} {_fmt(c, v)}" for c, v in zip(columns, rows[0]))
@@ -106,6 +107,11 @@ def _canonical_numbers(columns, rows) -> set[Decimal]:
     for stats in summarize(columns, rows)["numeric"].values():
         raw.extend(stats.values())
     raw.extend(v for row in rows for v in row if _is_number(v) and not _is_null(v))
+    # numeric-looking text cells (stock codes such as "22423") count as numbers too
+    for row in rows:
+        for v in row:
+            if isinstance(v, str) and re.fullmatch(r"\s*\d+(\.\d+)?\s*", v):
+                raw.append(Decimal(v.strip()))
     out = set()
     for v in raw:
         d = _to_decimal(v)
@@ -123,26 +129,62 @@ def _matches(token: Decimal, decimals: int, allowed: set[Decimal]) -> bool:
     for a in allowed:
         if a == token:
             return True
-        if a.quantize(quantum, rounding=ROUND_HALF_UP) == token or round(a, decimals) == token:
-            return True
+        try:  # huge values (more digits than the decimal context holds) can only match exactly
+            if a.quantize(quantum, rounding=ROUND_HALF_UP) == token or round(a, decimals) == token:
+                return True
+        except ArithmeticError:
+            continue
     return False
 
 
+_CODE = re.compile(r"(?<![\w.])(?=\w*\d)(?=\w*[^\W\d_])\w+")  # words mixing letters and digits
+
+
+def _text_cells(rows) -> tuple[set[str], set[str]]:
+    words: set[str] = set()
+    digit_runs: set[str] = set()
+    for row in rows:
+        for v in row:
+            if isinstance(v, str):
+                words.add(v.strip().lower())
+                words.update(w.lower() for w in re.findall(r"\w+", v))
+                digit_runs.update(re.findall(r"\d+", v))
+    return words, digit_runs
+
+
+def _codes_supported(text: str, rows) -> tuple[str, bool]:
+    """Remove product-code style tokens (85123A) that come from the returned text cells."""
+    words, runs = _text_cells(rows)
+    ok = True
+
+    def repl(m):
+        nonlocal ok
+        token = m.group(0)
+        if token.lower() in words or all(r in runs for r in re.findall(r"\d+", token)):
+            return " "
+        ok = False
+        return " "
+
+    return _CODE.sub(repl, text), ok
+
+
 def numbers_supported(text: str, columns, rows) -> bool:
-    cleaned = _YEAR_DATE.sub(" ", text)
-    allowed = _canonical_numbers(columns, rows)
-    for match in _NUMBER.finditer(cleaned):
-        if match.group(1):  # a percentage is derived, never read from the data
+    try:
+        cleaned = _YEAR_DATE.sub(" ", text)
+        cleaned, codes_ok = _codes_supported(cleaned, rows)
+        if not codes_ok:
             return False
-        token = match.group(0).replace(",", "").strip()
-        try:
-            number = Decimal(token)
-        except InvalidOperation:
-            return False
-        decimals = max(0, -number.as_tuple().exponent)
-        if not _matches(number, decimals, allowed):
-            return False
-    return True
+        allowed = _canonical_numbers(columns, rows)
+        for match in _NUMBER.finditer(cleaned):
+            if match.group(1):  # a percentage is derived, never read from the data
+                return False
+            number = Decimal(match.group(0).replace(",", "").rstrip("% \t").strip())
+            decimals = max(0, -number.as_tuple().exponent)
+            if not _matches(number, decimals, allowed):
+                return False
+        return True
+    except Exception:  # noqa: BLE001 - a text that cannot be verified is not accepted
+        return False
 
 
 def definitions_used(columns: list[str], defs: Definitions, intent: Intent | None) -> list[str]:
@@ -170,16 +212,16 @@ def explain(
     used = definitions_used(columns, defs, intent)
     answer = plain_answer(question, columns, rows, truncated)
     if llm is not None and rows:
-        prompt = EXPLAIN_PROMPT.format(
-            definitions="\n".join(used) or "(none)",
-            summary=summarize(columns, rows),
-            rows=[list(r) for r in rows[:5]],
-            question=" ".join(question.split()),
-        )
         try:
+            prompt = EXPLAIN_PROMPT.format(
+                definitions="\n".join(used) or "(none)",
+                summary=summarize(columns, rows),
+                rows=[list(r) for r in rows[:5]],
+                question=" ".join(question.split()),
+            )
             text = (llm.complete_text(prompt) or "").strip()
-        except Exception:  # noqa: BLE001 - any LLM failure falls back to the deterministic answer
-            text = ""
-        if text and numbers_supported(text, columns, rows):
-            answer = text
+            if text and numbers_supported(text, columns, rows):
+                answer = text
+        except Exception:  # noqa: BLE001 - any LLM or verification failure falls back to the plain answer
+            pass
     return answer, used
