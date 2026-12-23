@@ -6,3 +6,4 @@ data/raw/
 *.pyc
 .superpowers/
 eval/results/
+.serena/
