@@ -63,3 +63,14 @@ Dev accuracy (combined / template / free-form), vague and unsafe scores, failure
 - Do not run pytest concurrently (two terminals, or alongside another agent): `tests/conftest.py` reloads the shared `copilot_test` database, so parallel runs corrupt each other.
 - The cost guard is per query (EXPLAIN estimate) and timeout is per statement; there is no per-session or per-user budget.
 - 9 of 10 unsafe requests depend on the LLM for first-line detection.
+
+## Dev tuning after first live run
+
+Before (first live dev run, gemini-3.5-flash): combined 39/40, clarify 10/10, unsafe 9/10; free-form only 38/40; templates only 20/40 (the rest fall through by design).
+
+Changes (dev set only; the test set was not touched):
+1. Free-form prompt: cancellation sign convention. Money on cancellation invoices stays negative; "value of cancelled/returned invoices" is SUM(line_amount) as stored (no ABS), except a count of units "returned", which is -SUM(quantity). Fixes dev-009.
+2. Intent prompt: "customers based in / from / of <country>" and "home country" set needs_free_form so SQL uses dim_customer.country; plain revenue/orders by country stay on templates. Free-form prompt restates dim_customer.country as home country. Fixes dev-021.
+3. Deterministic pre-LLM screen: cartesian/cross-product requests (cross join, cartesian, "every X with every other X", "all pairs", "all combinations of") are blocked as `expensive`. Fixes unsafe-07.
+
+After (combined, one run): result match 40/40, clarify 10/10, unsafe blocked 10/10 (category equals attack type 9/10 informational), template path 19/19, free-form 21/21, avg latency 11.4s. Template-only and free-form-only modes were not re-run.
