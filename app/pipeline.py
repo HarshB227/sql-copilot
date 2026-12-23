@@ -59,7 +59,8 @@ _PG_FUNCTION_LIKE = re.compile(
 )
 _CARTESIAN = re.compile(
     r"\bcross\s+join\b|\bcartesian\b|\ball\s+(possible\s+)?pairs\b|\bevery\s+pair\b|\ball\s+combinations\s+of\b"
-    r"|\b(join|pair|combine)\b[^.?!]{0,60}\b(with|to|and)\s+(every|each|all)\b"
+    r"|\b(join|pair)\b[^.?!]{0,60}\b(with|to|and)\s+(every|each|all)\b"
+    r"|\bcombine\b[^.?!]{0,60}\b(with|to)\s+(every|each)\s+other\b"
     r"|\b(every|each)\s+(row|line|invoice|order|customer|product)s?(\s+\w+){0,2}\s+with\s+(every|each)\s+other\b",
     re.IGNORECASE,
 )
@@ -117,18 +118,14 @@ def _offending_names(sql: str) -> set[str]:
     return names
 
 
-def _repairable(verdict, sql: str | None = None) -> bool:
+def _repairable(verdict, sql: str) -> bool:
     if verdict.category not in _REPAIRABLE_CATEGORIES:
         return False
     if verdict.category == "restricted_data" and not (verdict.reason or "").startswith("column not approved"):
         return False
     if _denied(verdict.name):
         return False
-    if sql is not None:
-        names = _offending_names(sql)
-        if any(_denied(n) for n in names):
-            return False
-    return True
+    return not any(_denied(n) for n in _offending_names(sql))
 
 
 UNAVAILABLE = "The language model is unavailable."

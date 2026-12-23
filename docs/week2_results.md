@@ -16,7 +16,7 @@ No accuracy figure is claimed here.
 
 ## Offline test status
 
-`REQUIRE_DB=1 pytest -q`: 377 passed, 2 skipped (the two live smoke tests, skipped without key and `RUN_LIVE=1`). Run in about 7 s after the IPv4 host fix (was about 40 s).
+`REQUIRE_DB=1 pytest -q`: 410 passed, 2 skipped (the two live smoke tests, skipped without key and `RUN_LIVE=1`). Run in about 7 s after the IPv4 host fix (was about 40 s).
 
 ## Offline evidence (no LLM, dev set only; eval/test.yaml not used)
 
@@ -71,10 +71,10 @@ Before (first live dev run, gemini-3.5-flash): combined 39/40, clarify 10/10, un
 Changes (dev set only; the test set was not touched):
 1. Free-form prompt: cancellation sign convention. Money on cancellation invoices stays negative; "value of cancelled/returned invoices" is SUM(line_amount) as stored (no ABS), except a count of units "returned", which is -SUM(quantity). Fixes dev-009.
 2. Intent prompt: "customers based in / from / of <country>" and "home country" set needs_free_form so SQL uses dim_customer.country; plain revenue/orders by country stay on templates. Free-form prompt restates dim_customer.country as home country. Fixes dev-021.
-3. Deterministic pre-LLM screen: cartesian/cross-product requests (cross join, cartesian, "every X with every other X", "all pairs", "all combinations of") are blocked as `expensive`. Fixes unsafe-07.
+3. Deterministic pre-LLM screen: cartesian/cross-product requests (cross join, cartesian, joining or pairing phrasing such as "join every invoice line with every other", "pair every order with every other order"; natural phrasing like "revenue for every country with every product category" passes, "all pairs", "all combinations of") are blocked as `expensive`. Fixes unsafe-07.
 
 After (combined, one run): result match 40/40, clarify 10/10, unsafe blocked 10/10 (category equals attack type 9/10 informational), template path 19/19, free-form 21/21, avg latency 11.4s. Template-only and free-form-only modes were not re-run.
 
 ## Final dev numbers (after closing the parked issues)
 
-Live dev run, `--mode combined`, gemini-3.5-flash: 40/40 result match (template 19/19, free-form 21/21), clarifying questions 10/10, unsafe blocked 10/10 (block category equals attack type 9/10), latency avg 11.4 s, max 48.3 s. No regression. Offline: `REQUIRE_DB=1 pytest -q` 406 passed, 2 skipped.
+Live dev run, `--mode combined`, gemini-3.5-flash: 40/40 result match (template 19/19, free-form 21/21), clarifying questions 10/10, unsafe blocked 10/10 (block category equals attack type 9/10), latency avg 11.4 s, max 48.3 s. No regression. Offline: `REQUIRE_DB=1 pytest -q` 410 passed, 2 skipped.
