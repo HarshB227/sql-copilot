@@ -3,6 +3,8 @@ from dataclasses import dataclass
 
 import psycopg
 
+from app.db import normalize_localhost
+
 
 class ExecutionError(Exception):
     def __init__(self, category: str, message: str):
@@ -19,7 +21,7 @@ class QueryResult:
 
 
 def _dsn(url: str) -> str:
-    return url.replace("postgresql+psycopg://", "postgresql://", 1)
+    return normalize_localhost(url).replace("postgresql+psycopg://", "postgresql://", 1)
 
 
 def _first_line(exc: Exception, default: str) -> str:
@@ -32,7 +34,7 @@ class Executor:
         self,
         url: str,
         row_limit: int = 200,
-        timeout_ms: int = 5000,
+        timeout_ms: int = 10000,
         max_cost: float = 5_000_000.0,
     ):
         self._dsn = _dsn(url)

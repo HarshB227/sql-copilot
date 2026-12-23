@@ -86,6 +86,7 @@ After cleaning: net revenue 18,926,266.18, gross revenue 19,642,692.15, 46,921 i
 - **Cancellations:** 19,494 raw rows are on cancellation invoices (invoice number starts with "C"). In the cleaned data, 7,405 of the 46,921 invoices are cancellations.
 - **Stock codes with several descriptions:** 1,232 stock codes appear with more than one description. The product table keeps the most frequent description for each code.
 - **Invoice consistency:** no invoice has more than one customer or more than one country. 83 invoices have lines time-stamped up to 9 minutes apart (none across a day boundary); the invoice date is the earliest timestamp.
+- **Units sold:** `units_sold` is the sum of `quantity` on non-cancellation invoice lines (`NOT is_cancellation`); returned units are not subtracted. This is deliberate and consistent with the dev reference queries.
 - **Customer metrics:** `unique_customers` counts distinct customer IDs on any invoice (including cancellation-only customers). `ordering_customers` counts distinct customer IDs with at least one non-cancellation invoice and is the meaning of "customers who ordered or bought".
 - **Case-only stock codes:** 170 groups of stock codes (340 codes) differ only by letter case (for example 85123A and 85123a) and are counted as separate products.
 - **Cross-check source:** the pandas cross-check (`python -m eval.run_crosscheck`) reads `raw_retail` from the database, not the raw file.

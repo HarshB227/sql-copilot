@@ -1,4 +1,3 @@
-import itertools
 import math
 from datetime import date, datetime, time, timezone
 from decimal import Decimal

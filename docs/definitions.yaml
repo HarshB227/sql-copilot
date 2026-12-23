@@ -32,6 +32,12 @@ metrics:
       non-cancellation invoice. Use this for questions about customers who
       ordered or bought. A customer with only cancellations is not counted.
     sql: COUNT(DISTINCT fact_invoice.customer_id) FILTER (WHERE NOT fact_invoice.is_cancellation)
+  units_sold:
+    label: Units sold
+    definition: >
+      Sum of quantity on non-cancellation invoice lines. Returned (cancelled)
+      units are not subtracted.
+    sql: SUM(fact_invoice_line.quantity) FILTER (WHERE NOT fact_invoice.is_cancellation)
 relative_periods:
   last_month: The calendar month before the month containing the as-of date.
   last_n_days: The N days ending on the as-of date, inclusive of the as-of date.

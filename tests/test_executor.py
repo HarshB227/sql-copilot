@@ -83,3 +83,19 @@ def test_connection_failure_is_an_execution_error(mini_db):
 def test_invalid_limits_are_rejected(kwargs):
     with pytest.raises(ValueError):
         make(**kwargs)
+
+
+def test_localhost_is_normalised_to_ipv4_in_dsn_and_engine():
+    from app.db import make_engine, normalize_localhost
+    from app.executor import _dsn
+
+    url = "postgresql+psycopg://copilot_ro:p@ss@localhost:5433/copilot"
+    assert normalize_localhost(url) == "postgresql+psycopg://copilot_ro:p@ss@127.0.0.1:5433/copilot"
+    assert _dsn(url) == "postgresql://copilot_ro:p@ss@127.0.0.1:5433/copilot"
+    assert make_engine("postgresql+psycopg://u:pw@localhost:5433/d").url.host == "127.0.0.1"
+    other = "postgresql+psycopg://u:localhost@db.example.com:5433/localhost"
+    assert normalize_localhost(other) == other  # only the host part is touched
+    from app.config import Settings
+
+    for name in ("database_url", "test_database_url", "readonly_database_url", "test_readonly_database_url"):
+        assert "localhost" not in Settings.model_fields[name].default  # code defaults use 127.0.0.1
