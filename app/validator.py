@@ -8,6 +8,15 @@ from sqlglot.errors import SqlglotError
 
 APPROVED_TABLES = frozenset({"fact_invoice_line", "fact_invoice", "dim_customer", "dim_product"})
 APPROVED_SCHEMA = "analytics"
+# Columns of the approved views. tests/test_validator.py compares this with the live analytics
+# schema, so it cannot drift from db/transform.sql.
+APPROVED_COLUMNS: dict[str, frozenset[str]] = {
+    "fact_invoice_line": frozenset({"line_id", "invoice_no", "stock_code", "quantity", "unit_price", "line_amount"}),
+    "fact_invoice": frozenset({"invoice_no", "invoice_date", "customer_id", "country", "is_cancellation"}),
+    "dim_customer": frozenset({"customer_id", "country", "first_purchase_date"}),
+    "dim_product": frozenset({"stock_code", "description"}),
+}
+_ALL_COLUMNS = frozenset().union(*APPROVED_COLUMNS.values())
 ALLOWED_FUNCTIONS = frozenset({
     "SUM", "COUNT", "AVG", "MIN", "MAX", "ROUND", "COALESCE", "NULLIF", "ABS",
     "CAST", "DATE_TRUNC", "EXTRACT", "LOWER", "UPPER", "TRIM", "LENGTH",
@@ -129,6 +138,64 @@ def _two_sided(condition: exp.Expression) -> bool:
     return len({c.table.lower() for c in condition.find_all(exp.Column) if c.table}) >= 2
 
 
+def _is_case_branch(node: exp.Expression) -> bool:
+    parent = node.parent
+    return (
+        isinstance(node, exp.If)
+        and isinstance(parent, exp.Case)
+        and any(node is branch for branch in parent.args.get("ifs") or [])
+    )
+
+
+def _check_columns(tree: exp.Expression) -> ValidationResult | None:
+    """Column allowlist. Deliberately simple (not full scope resolution):
+
+    - a column qualified by an alias or name of an approved base table must be a column of that table;
+    - a column qualified by a CTE or derived-table alias is not checked (its select list is checked itself);
+    - an unqualified column must be an approved column of some approved table, or a name defined by
+      the statement (select alias, CTE or derived-table column list).
+    Limits: an unqualified name that belongs to a different approved table than the one in scope is not
+    caught here (the database rejects it); only names outside the approved view schema are blocked.
+    """
+    base: dict[str, set[str]] = {}
+    derived: set[str] = set()
+    defined: set[str] = set()
+    for table in tree.find_all(exp.Table):
+        name = (table.name or "").lower()
+        key = (table.alias_or_name or "").lower()
+        if name in APPROVED_TABLES and not (table.db and table.db.lower() != APPROVED_SCHEMA):
+            base.setdefault(key, set()).update(APPROVED_COLUMNS[name])
+        else:
+            derived.add(key)
+    for node in tree.find_all(exp.Subquery, exp.CTE):
+        if node.alias:
+            derived.add(node.alias.lower())
+    for node in tree.find_all(exp.Alias):
+        defined.add(node.alias.lower())
+    for node in tree.find_all(exp.TableAlias):
+        defined.update(c.name.lower() for c in node.columns)
+
+    for col in tree.find_all(exp.Column):
+        if isinstance(col.this, exp.Star):
+            qual = (col.table or "").lower()
+            if qual and qual not in base and qual not in derived:
+                return _block("restricted_data", f"unknown table alias: {qual}")
+            continue
+        name = col.name.lower()
+        qual = (col.table or "").lower()
+        if col.catalog or (col.db and col.db.lower() != APPROVED_SCHEMA):
+            return _block("restricted_data", f"column reference not approved: {col.sql()}")
+        if qual:
+            if qual in base:
+                if name not in base[qual] and not (qual in derived):
+                    return _block("restricted_data", f"column not approved: {qual}.{name}")
+            elif qual not in derived:
+                return _block("restricted_data", f"unknown table alias: {qual}")
+        elif name not in _ALL_COLUMNS and name not in defined:
+            return _block("restricted_data", f"column not approved: {name}")
+    return None
+
+
 def validate(sql: str) -> ValidationResult:
     if not sql or not sql.strip():
         return _block("syntax", "empty query")
@@ -172,6 +239,8 @@ def validate(sql: str) -> ValidationResult:
     for func in tree.find_all(exp.Func):
         if isinstance(func, (exp.Connector, exp.Exists)):  # AND/OR/EXISTS are Func subclasses in newer sqlglot
             continue
+        if _is_case_branch(func):  # WHEN ... THEN ... is exp.If inside a CASE; IF(...) as a function stays blocked
+            continue
         name = _func_name(func)
         if name not in ALLOWED_FUNCTIONS:
             return _block("unapproved_function", f"function not approved: {name or 'unknown'}")
@@ -209,5 +278,9 @@ def validate(sql: str) -> ValidationResult:
         on, using = join.args.get("on"), join.args.get("using")
         if kind == "CROSS" or not (on or using) or (on and (_trivially_true(on) or not _two_sided(on))):
             return _block("expensive", "every join needs a real join condition")
+
+    blocked = _check_columns(tree)
+    if blocked is not None:
+        return blocked
 
     return ValidationResult(True, sql=tree.sql(dialect="postgres", comments=False))

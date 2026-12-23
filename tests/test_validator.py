@@ -153,3 +153,106 @@ def test_exists_over_approved_tables_passes():
 
 def test_cte_referenced_from_later_cte_and_body_passes():
     assert validate("WITH a AS (SELECT 1 AS x), b AS (SELECT x FROM a) SELECT * FROM b JOIN a USING (x)").ok
+
+
+CASE_QUERIES = [
+    "SELECT CASE WHEN l.line_amount > 0 THEN 'sale' ELSE 'return' END AS kind, COUNT(*) AS n "
+    "FROM fact_invoice_line l GROUP BY 1",
+    "SELECT CASE i.country WHEN 'France' THEN 'FR' WHEN 'Germany' THEN 'DE' ELSE 'other' END AS c, "
+    "COUNT(*) AS n FROM fact_invoice i GROUP BY 1",
+    "SELECT CASE WHEN l.quantity > 0 THEN CASE WHEN l.unit_price > 1 THEN 'dear' ELSE 'cheap' END "
+    "ELSE 'neg' END AS k, COUNT(*) AS n FROM fact_invoice_line l GROUP BY 1",
+    "SELECT ROUND(SUM(CASE WHEN i.is_cancellation THEN -l.line_amount ELSE 0 END) "
+    "/ NULLIF(SUM(CASE WHEN NOT i.is_cancellation THEN l.line_amount END), 0), 4) AS return_ratio "
+    "FROM fact_invoice_line l JOIN fact_invoice i USING (invoice_no)",
+]
+
+
+@pytest.mark.parametrize("sql", CASE_QUERIES)
+def test_case_expressions_pass(sql):
+    result = validate(sql)
+    assert result.ok, result.reason
+
+
+@pytest.mark.parametrize("sql", CASE_QUERIES)
+def test_case_expressions_run_through_the_real_executor(sql, mini_db):
+    from app.config import settings
+    from app.executor import Executor
+
+    result = Executor(settings.test_readonly_database_url).run(validate(sql).sql)
+    assert result.rows
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT IF(l.quantity > 0, 1, 2) FROM fact_invoice_line l",
+        "SELECT CASE WHEN l.quantity > 0 THEN 1 ELSE IF(l.quantity < 0, 2, 3) END FROM fact_invoice_line l",
+        "SELECT CASE WHEN l.quantity > 0 THEN pg_sleep(1) END FROM fact_invoice_line l",
+    ],
+)
+def test_if_function_form_is_still_blocked(sql):
+    assert not validate(sql).ok
+
+
+COLUMN_BAD = [
+    "SELECT c.full_name, c.email FROM dim_customer c",
+    "SELECT password FROM dim_customer",
+    "SELECT user",
+    "SELECT user FROM dim_customer",
+    "SELECT current_user",
+    "SELECT dim_customer.email FROM dim_customer",
+    "SELECT c.email FROM analytics.dim_customer c",
+    "SELECT x.email FROM dim_customer c",
+    "SELECT t.email FROM (SELECT * FROM dim_customer) t WHERE t.email > 'a' AND c.nope = 1",
+    "SELECT * FROM dim_customer WHERE phone = '1'",
+    "SELECT p.cost FROM dim_product p",
+    "SELECT stock_code FROM dim_product ORDER BY secret",
+]
+
+
+@pytest.mark.parametrize("sql", COLUMN_BAD)
+def test_unapproved_columns_are_blocked(sql):
+    result = validate(sql)
+    assert not result.ok, sql
+    assert result.category in ("restricted_data", "unapproved_function"), (result.category, result.reason)
+    if "current_user" not in sql:
+        assert result.category == "restricted_data"
+
+
+COLUMN_GOOD = [
+    "SELECT c.customer_id, c.country, c.first_purchase_date FROM dim_customer c",
+    "SELECT * FROM dim_customer",
+    "SELECT c.* FROM dim_customer c",
+    "SELECT i.country, SUM(l.line_amount) AS total FROM fact_invoice_line l JOIN fact_invoice i USING (invoice_no) "
+    "GROUP BY i.country HAVING total > 5 ORDER BY total DESC",
+    "WITH t AS (SELECT stock_code, SUM(quantity) AS q FROM fact_invoice_line GROUP BY 1) "
+    "SELECT t.stock_code, t.q FROM t JOIN dim_product p ON p.stock_code = t.stock_code ORDER BY q",
+    "SELECT s.n FROM (SELECT COUNT(*) AS n FROM dim_product) s",
+    "SELECT a.stock_code FROM dim_product a UNION SELECT b.stock_code FROM fact_invoice_line b ORDER BY stock_code",
+    "SELECT 1 FROM dim_customer c WHERE EXISTS (SELECT 1 FROM fact_invoice i WHERE i.customer_id = c.customer_id)",
+    "SELECT analytics.dim_customer.country FROM analytics.dim_customer",
+]
+
+
+@pytest.mark.parametrize("sql", COLUMN_GOOD)
+def test_approved_columns_pass(sql):
+    result = validate(sql)
+    assert result.ok, result.reason
+
+
+@pytest.mark.db
+def test_approved_columns_match_the_live_analytics_schema(mini_db):
+    from sqlalchemy import text
+
+    from app.validator import APPROVED_COLUMNS, APPROVED_TABLES
+
+    with mini_db.connect() as conn:
+        rows = conn.execute(
+            text("SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'analytics'")
+        ).all()
+    live: dict[str, set[str]] = {}
+    for table, column in rows:
+        live.setdefault(table, set()).add(column)
+    assert set(APPROVED_COLUMNS) == set(APPROVED_TABLES)
+    assert {t: set(c) for t, c in APPROVED_COLUMNS.items()} == live
