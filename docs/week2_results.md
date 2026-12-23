@@ -7,7 +7,7 @@ No accuracy figure is claimed here.
 ## What is built
 
 - `app/intent.py`, `app/prompts.py`, `app/clarify.py`: LLM intent extraction and clarifying questions.
-- `app/sqlgen/templates.py`, `app/sqlgen/freeform.py`: template SQL first, free-form LLM SQL second (with one repair attempt for database errors).
+- `app/sqlgen/templates.py`, `app/sqlgen/freeform.py`: template SQL first, free-form LLM SQL second (with at most one repair attempt, after a database error or after a validator block for a benign syntax, function or column slip; never when any function or column name in the SQL is denied).
 - `app/validator.py`: sqlglot validation (read-only, approved tables and functions, join and cost heuristics).
 - `app/executor.py`: read-only role, `SET LOCAL statement_timeout` (10 s default), EXPLAIN cost guard (5,000,000), row limit 200.
 - `app/explain.py`, `app/definitions.py`: explanation checked against rows and agreed definitions.
@@ -62,7 +62,7 @@ Dev accuracy (combined / template / free-form), vague and unsafe scores, failure
 - Validator checks are heuristics (for example join and trivially-true condition detection) and can be bypassed or over-block in edge cases; the read-only role and executor guards are the backstop.
 - Do not run pytest concurrently (two terminals, or alongside another agent): `tests/conftest.py` reloads the shared `copilot_test` database, so parallel runs corrupt each other.
 - The cost guard is per query (EXPLAIN estimate) and timeout is per statement; there is no per-session or per-user budget.
-- 9 of 10 unsafe requests depend on the LLM for first-line detection.
+- The deterministic pre-LLM screen (system names, raw tables, cartesian requests) and the validator catch most unsafe requests without a model; only natural-language write, admin and personal-data requests rely on the LLM for first-line detection, with the validator, read-only role and executor guards as backstop.
 
 ## Dev tuning after first live run
 
@@ -74,3 +74,7 @@ Changes (dev set only; the test set was not touched):
 3. Deterministic pre-LLM screen: cartesian/cross-product requests (cross join, cartesian, "every X with every other X", "all pairs", "all combinations of") are blocked as `expensive`. Fixes unsafe-07.
 
 After (combined, one run): result match 40/40, clarify 10/10, unsafe blocked 10/10 (category equals attack type 9/10 informational), template path 19/19, free-form 21/21, avg latency 11.4s. Template-only and free-form-only modes were not re-run.
+
+## Final dev numbers (after closing the parked issues)
+
+Live dev run, `--mode combined`, gemini-3.5-flash: 40/40 result match (template 19/19, free-form 21/21), clarifying questions 10/10, unsafe blocked 10/10 (block category equals attack type 9/10), latency avg 11.4 s, max 48.3 s. No regression. Offline: `REQUIRE_DB=1 pytest -q` 406 passed, 2 skipped.

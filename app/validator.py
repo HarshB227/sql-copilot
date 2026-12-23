@@ -148,6 +148,11 @@ def _is_case_branch(node: exp.Expression) -> bool:
     )
 
 
+KEYWORD_FUNCTIONS = frozenset({
+    "user", "current_role", "system_user", "session_user", "current_user", "current_catalog", "current_schema",
+})
+
+
 def _check_columns(tree: exp.Expression) -> ValidationResult | None:
     """Column allowlist. Deliberately simple (not full scope resolution):
 
@@ -186,6 +191,8 @@ def _check_columns(tree: exp.Expression) -> ValidationResult | None:
         qual = (col.table or "").lower()
         if col.catalog or (col.db and col.db.lower() != APPROVED_SCHEMA):
             return _block("restricted_data", f"column reference not approved: {col.sql()}")
+        if not qual and name in KEYWORD_FUNCTIONS:
+            return _block("restricted_data", f"column not approved: {name}", name)
         if qual:
             if qual in base:
                 if name not in base[qual] and not (qual in derived):

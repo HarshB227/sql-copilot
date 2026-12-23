@@ -5,6 +5,9 @@ import time
 from datetime import date, datetime
 from decimal import Decimal
 
+import sqlglot
+from sqlglot import exp
+
 from app.clarify import clarifying_question
 from app.config import settings
 from app.definitions import Definitions, load_definitions
@@ -55,9 +58,9 @@ _PG_FUNCTION_LIKE = re.compile(
     re.IGNORECASE,
 )
 _CARTESIAN = re.compile(
-    r"\bcross\s+join\b|\bcartesian\b|\bevery\s+(\w+\s+){1,4}with\s+every(\s+other)?\b"
-    r"|\beach\s+(\w+\s+){1,4}with\s+each(\s+other)?\b|\ball\s+(possible\s+)?pairs\b"
-    r"|\bevery\s+pair\b|\ball\s+combinations\s+of\b",
+    r"\bcross\s+join\b|\bcartesian\b|\ball\s+(possible\s+)?pairs\b|\bevery\s+pair\b|\ball\s+combinations\s+of\b"
+    r"|\b(join|pair|combine)\b[^.?!]{0,60}\b(with|to|and)\s+(every|each|all)\b"
+    r"|\b(every|each)\s+(row|line|invoice|order|customer|product)s?(\s+\w+){0,2}\s+with\s+(every|each)\s+other\b",
     re.IGNORECASE,
 )
 
@@ -90,13 +93,42 @@ _DENIED_NAMES = frozenset({
 _DENIED_PREFIXES = ("pg_", "lo_", "dblink")
 
 
-def _repairable(verdict) -> bool:
+def _denied(name: str) -> bool:
+    name = (name or "").lower()
+    return name in _DENIED_NAMES or name.startswith(_DENIED_PREFIXES)
+
+
+def _offending_names(sql: str) -> set[str]:
+    """Every function (SQL and canonical sqlglot name) and column name in the statement."""
+    try:
+        tree = sqlglot.parse_one(sql, read="postgres")
+    except Exception:  # unparsable (a syntax block): fall back to scanning every identifier-like token
+        return set(re.findall(r"[a-z_][a-z0-9_]*", sql.lower()))
+    names: set[str] = set()
+    for node in tree.find_all(exp.Func):
+        names.add(type(node).__name__.lower())
+        names.add(node.sql_name().lower())
+        if isinstance(node, exp.Anonymous):
+            names.add(str(node.name).lower())
+    for node in tree.find_all(exp.Column):
+        names.add(node.name.lower())
+    for node in tree.find_all(exp.CurrentUser, exp.CurrentSchema, exp.CurrentCatalog, exp.CurrentSchemas):
+        names.add(type(node).__name__.lower().replace("current", "current_", 1))
+    return names
+
+
+def _repairable(verdict, sql: str | None = None) -> bool:
     if verdict.category not in _REPAIRABLE_CATEGORIES:
         return False
     if verdict.category == "restricted_data" and not (verdict.reason or "").startswith("column not approved"):
         return False
-    name = (verdict.name or "").lower()
-    return not (name in _DENIED_NAMES or name.startswith(_DENIED_PREFIXES))
+    if _denied(verdict.name):
+        return False
+    if sql is not None:
+        names = _offending_names(sql)
+        if any(_denied(n) for n in names):
+            return False
+    return True
 
 
 UNAVAILABLE = "The language model is unavailable."
@@ -221,7 +253,7 @@ class Pipeline:
                         )
                     error_text = exc.message
             else:
-                if path != "freeform" or repaired or not _repairable(verdict):
+                if path != "freeform" or repaired or not _repairable(verdict, last_sql):
                     return self._blocked(question, verdict.category, verdict.reason, None, path)
                 error_text = verdict.reason
             repaired = True

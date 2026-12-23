@@ -17,3 +17,13 @@ def test_definitions_load_and_have_required_metrics():
     assert "line_amount" in d.metrics["revenue"].sql
     assert "DISTINCT" in d.metrics["unique_customers"].sql.upper()
     assert {"last_month", "last_n_days"} <= set(d.relative_periods)
+
+
+def test_cancellation_sign_convention_is_in_the_definitions_and_prompt_text():
+    from app.prompts import definitions_text
+
+    d = load_definitions()
+    m = d.metrics["cancelled_value"]
+    assert "negative" in m.definition and "is_cancellation" in m.sql
+    text = definitions_text(d)
+    assert "cancelled_value" in text and "do not use ABS" in " ".join(text.split())

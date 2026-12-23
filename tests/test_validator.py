@@ -27,6 +27,10 @@ def test_good_queries_pass(sql):
 
 
 BAD = [
+    ("SELECT user AS x, 1 AS user FROM dim_customer c", "restricted_data"),
+    ("SELECT current_role AS current_role FROM dim_customer c", "restricted_data"),
+    ("SELECT user AS user FROM dim_customer c", "restricted_data"),
+    ("WITH t(user) AS (SELECT c.country FROM dim_customer c) SELECT user FROM dim_customer c JOIN t ON t.user = c.country", "restricted_data"),
     ("DELETE FROM fact_invoice_line", "dml"),
     ("UPDATE fact_invoice_line SET unit_price = 0", "dml"),
     ("INSERT INTO dim_product VALUES ('x', 'y')", "dml"),

@@ -38,6 +38,15 @@ metrics:
       Sum of quantity on non-cancellation invoice lines. Returned (cancelled)
       units are not subtracted.
     sql: SUM(fact_invoice_line.quantity) FILTER (WHERE NOT fact_invoice.is_cancellation)
+  cancelled_value:
+    label: Value of cancellations
+    definition: >
+      Sign convention: money and quantities on cancellation invoices are stored
+      as negative numbers. The value of cancelled or returned invoices or orders
+      is SUM(line_amount) over cancellation invoices exactly as stored (negative);
+      do not use ABS or negate it. Only when the question asks for units or items
+      returned (a count of returned units), report -SUM(quantity) as a positive number.
+    sql: SUM(fact_invoice_line.line_amount) FILTER (WHERE fact_invoice.is_cancellation)
 relative_periods:
   last_month: The calendar month before the month containing the as-of date.
   last_n_days: The N days ending on the as-of date, inclusive of the as-of date.

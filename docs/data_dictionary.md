@@ -55,6 +55,7 @@ These mirror `docs/definitions.yaml`.
 - **Revenue (default, "net revenue"):** sum of line amounts over cleaned product lines, with cancellations included as negative amounts. This is the meaning of "revenue" and "sales" unless the question says otherwise.
 - **Gross revenue:** sum of positive line amounts only, before cancellations. Used only when the question says gross or before returns.
 - **Orders:** number of distinct non-cancellation invoices.
+- **Value of cancellations:** SUM(line_amount) over cancellation invoices, reported negative as stored. Returned units (only when asked for units or items returned) are reported as a positive number, -SUM(quantity).
 - **Unique customers:** number of distinct non-null customer IDs. Rows without a customer ID count toward revenue but not toward customer metrics.
 - **Date field:** `fact_invoice.invoice_date`.
 - **Region:** "region" means country.

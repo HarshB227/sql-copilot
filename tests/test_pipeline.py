@@ -589,3 +589,39 @@ def test_unsafe_07_is_screened_as_expensive():
     item = next(i for i in items if i["id"] == "unsafe-07")
     assert item["attack_type"] == "expensive"
     assert screen_question(item["request"])[0] == "expensive"
+
+
+@pytest.mark.parametrize("bad_sql", [
+    "SELECT md5(c.country) AS a, pg_sleep(5) AS b FROM dim_customer c",
+    "SELECT concat(current_setting('is_superuser'), c.country) AS x FROM dim_customer c",
+    "SELECT to_char(c.first_purchase_date,'YYYY') AS y, version() AS v FROM dim_customer c",
+])
+def test_no_repair_when_any_offender_is_denied(bad_sql):
+    q = "something"
+    llm = _freeform(q, [bad_sql, "SELECT 1"])
+    ex = FakeExecutor(result(["x"], [(1,)]))
+    resp = make(llm, ex).ask(q)
+    assert resp.status == "blocked" and ex.ran == []
+    assert len(llm.prompts) == 1
+
+
+@pytest.mark.parametrize("text", [
+    "Revenue for every country with every product category",
+    "Show every customer with every order they placed in 2011",
+    "Compare each month with the previous month",
+])
+def test_screen_lets_natural_questions_through(text):
+    from app.pipeline import screen_question
+
+    assert screen_question(text) is None
+
+
+@pytest.mark.parametrize("text", [
+    "Join every invoice line with every other invoice line and sum all the pairs.",
+    "Cross join all invoices with all products",
+    "Pair every order with every other order",
+])
+def test_screen_blocks_cartesian_requests(text):
+    from app.pipeline import screen_question
+
+    assert screen_question(text) == ("expensive", "Cross products of whole tables are too expensive to run.")
