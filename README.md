@@ -108,6 +108,8 @@ Requirements: Python 3.12, Docker (with Compose), a Gemini API key, and the data
 
    Other statuses are `clarify` (with a `clarifying_question`), `blocked` (with `block_reason` and `block_category`) and `error`.
 
+For a scripted walkthrough of five representative questions, run `python -m scripts.demo` (with the API running); the timed outline is in `docs/demo_script.md`.
+
 Run the test suite (needs the Docker database up; the live Gemini smoke tests are skipped unless you set `RUN_LIVE=1`):
 
 ```bash
