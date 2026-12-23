@@ -30,6 +30,14 @@ DIMENSIONS = {
 }
 
 
+class TemplateInputError(ValueError):
+    """Bad user-supplied input for a template; `field` is 'customer_id' or 'period'."""
+
+    def __init__(self, field: str, message: str):
+        super().__init__(message)
+        self.field = field
+
+
 def _quote(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
 
@@ -58,14 +66,18 @@ def render_template(intent: Intent, as_of: date) -> str | None:
         elif f.field == "stock_code":
             where.append(f"l.stock_code = {_quote(f.value)}")
         elif f.field == "customer_id":
-            if not f.value.isdigit():
-                raise ValueError(f"customer_id must be numeric, got {f.value!r}")
-            where.append(f"i.customer_id = {int(f.value)}")
+            if not (f.value.isascii() and f.value.isdigit()):
+                raise TemplateInputError("customer_id", f"customer_id must be numeric, got {f.value!r}")
+            # customer_id is text in every view, so compare against a string literal (digits only here)
+            where.append(f"i.customer_id = '{f.value}'")
         else:
             raise ValueError(f"unsupported filter field {f.field!r}")
     if "customer" in intent.group_by:
         where.append("i.customer_id IS NOT NULL")
-    start, end = resolve_period(intent.period, as_of)
+    try:
+        start, end = resolve_period(intent.period, as_of)
+    except (ValueError, OverflowError) as exc:
+        raise TemplateInputError("period", f"invalid period: {exc}") from exc
     if start is not None:
         where.append(f"i.invoice_date >= DATE '{start.isoformat()}'")
     if end is not None:

@@ -31,7 +31,8 @@ class GeminiClient:
                 )
             except Exception as exc:  # noqa: BLE001 - SDK raises several error types
                 last = exc
-                time.sleep(2**attempt)
+                if attempt < self._retries - 1:  # no pointless sleep after the final failure
+                    time.sleep(2**attempt)
         raise RuntimeError(f"Gemini call failed after {self._retries} attempts: {type(last).__name__}")
 
     def complete_json(self, prompt: str, schema: type[T]) -> T:

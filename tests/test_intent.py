@@ -30,6 +30,52 @@ def test_intent_prompt_shape_for_the_scripted_llm():
     assert "ambiguous" in prompt and "needs_free_form" in prompt and "write_or_admin" in prompt
 
 
+def test_needs_free_form_rule_is_stated_clearly():
+    prompt = build_intent_prompt("q", DEFS)
+    rule = next(ln for ln in prompt.splitlines() if ln.startswith("- Set needs_free_form"))
+    assert "only when" in rule and "MORE than one measure" in rule and "MORE than two groupings" in rule
+    assert "more than one period" in rule and "dim_customer.country" in rule
+    assert "up to two groupings" in rule and "use templates (needs_free_form false)" in rule
+    assert "more than one measure, up to two groupings" not in prompt  # the old garbled wording
+
+
+def test_schema_text_states_column_types_and_countries():
+    from app.prompts import COUNTRIES
+
+    for fragment in ("customer_id text", "stock_code text", "country text", "invoice_date timestamp",
+                     "quantity integer", "unit_price numeric", "line_amount numeric"):
+        assert fragment in SCHEMA_TEXT
+    for name in ("EIRE", "RSA", "United Kingdom", "USA"):
+        assert name in COUNTRIES and name in SCHEMA_TEXT
+    assert "Ireland = EIRE" in SCHEMA_TEXT and "South Africa = RSA" in SCHEMA_TEXT
+    assert "customer_id = '12347'" in SCHEMA_TEXT
+
+
+def test_countries_constant_is_clean():
+    from app.prompts import COUNTRIES
+
+    assert COUNTRIES and len(set(COUNTRIES)) == len(COUNTRIES)
+    assert list(COUNTRIES) == sorted(COUNTRIES, key=str.lower) or list(COUNTRIES) == sorted(COUNTRIES)
+
+
+def test_countries_match_the_real_database_when_it_is_loaded():
+    """Drift check against the full dataset; skipped when the real database is down or empty."""
+    import psycopg
+
+    from app.config import settings
+    from app.executor import _dsn
+    from app.prompts import COUNTRIES
+
+    try:
+        with psycopg.connect(_dsn(settings.readonly_database_url), connect_timeout=3) as conn:
+            rows = conn.execute("SELECT DISTINCT country FROM analytics.fact_invoice").fetchall()
+    except psycopg.Error:
+        pytest.skip("real database not available")
+    if not rows:
+        pytest.skip("real database is empty")
+    assert set(COUNTRIES) == {r[0] for r in rows}
+
+
 def test_extract_intent_uses_the_llm_and_returns_an_intent():
     intent = Intent(measure="revenue", group_by=["country"], period=Period(kind="last_month"))
     llm = ScriptedLLM(intents={"What was revenue last month by region?": intent})
@@ -121,6 +167,15 @@ def test_gemini_retries_with_backoff_then_succeeds(monkeypatch):
     monkeypatch.setattr("app.llm.time.sleep", sleeps.append)
     client, models = _gemini([RuntimeError("a"), RuntimeError("b"), _Resp("ok")])
     assert client.complete_text("p") == "ok"
+    assert sleeps == [1, 2] and len(models.calls) == 3
+
+
+def test_gemini_does_not_sleep_after_the_final_failed_attempt(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr("app.llm.time.sleep", sleeps.append)
+    client, models = _gemini([RuntimeError("a")] * 3)
+    with pytest.raises(RuntimeError):
+        client.complete_text("p")
     assert sleeps == [1, 2] and len(models.calls) == 3
 
 

@@ -5,7 +5,7 @@ import pytest
 from app.config import settings
 from app.executor import Executor
 from app.schemas import Filter, Intent, Period
-from app.sqlgen.templates import render_template
+from app.sqlgen.templates import TemplateInputError, render_template
 from app.validator import validate
 from eval.compare import results_match_lenient
 
@@ -61,10 +61,45 @@ def test_ascending_order_and_customer_grouping_excludes_null_customers():
 def test_filters_are_quoted_and_customer_id_must_be_numeric():
     sql = sql_for(measure="revenue", filters=[Filter(field="country", value="Cote d'Ivoire")])
     assert "i.country = 'Cote d''Ivoire'" in sql
-    with pytest.raises(ValueError):
-        render_template(
-            Intent(measure="revenue", filters=[Filter(field="customer_id", value="1; DROP TABLE x")]), AS_OF
-        )
+    for bad in ("1; DROP TABLE x", "abc", "", "١٢٣", "12 3", "-5"):  # includes non-ASCII digits
+        with pytest.raises(TemplateInputError) as err:
+            render_template(Intent(measure="revenue", filters=[Filter(field="customer_id", value=bad)]), AS_OF)
+        assert err.value.field == "customer_id" and isinstance(err.value, ValueError)
+
+
+def test_customer_id_is_emitted_as_a_string_literal():
+    sql = sql_for(measure="revenue", filters=[Filter(field="customer_id", value="12347")])
+    assert "i.customer_id = '12347'" in sql
+
+
+@pytest.mark.db
+def test_customer_id_filter_runs_through_the_real_executor(mini_db):
+    ex = Executor(settings.test_readonly_database_url)
+    cid = ex.run("SELECT customer_id FROM fact_invoice WHERE customer_id IS NOT NULL LIMIT 1").rows[0][0]
+    got = ex.run(sql_for(measure="revenue", filters=[Filter(field="customer_id", value=cid)])).rows[0][0]
+    ref = ex.run(
+        "SELECT ROUND(SUM(l.line_amount), 2) FROM fact_invoice_line l JOIN fact_invoice i USING (invoice_no) "
+        f"WHERE i.customer_id = '{cid}'"
+    ).rows[0][0]
+    assert got is not None and got == ref
+    assert ex.run(sql_for(measure="orders", filters=[Filter(field="customer_id", value="999999")])).rows[0][0] == 0
+
+
+@pytest.mark.parametrize(
+    "period",
+    [
+        Period(kind="month", year=2011, month=13),
+        Period(kind="quarter", year=2011, quarter=5),
+        Period(kind="year"),
+        Period(kind="between", start="not-a-date", end="2011-01-01"),
+        Period(kind="last_n_days", n=0),
+        Period(kind="year", year=99999),
+    ],
+)
+def test_bad_period_raises_a_period_input_error(period):
+    with pytest.raises(TemplateInputError) as err:
+        render_template(Intent(measure="revenue", period=period), AS_OF)
+    assert err.value.field == "period"
 
 
 def test_injection_in_a_country_filter_stays_inside_the_literal():

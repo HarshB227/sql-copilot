@@ -48,7 +48,8 @@ Rules:
 - SELECT only. Use only the four views above and only these functions: {functions} (plus window syntax OVER, FILTER and the operators). Any other function is rejected.
 - Give every table an alias and qualify columns with it. Join with USING (invoice_no) or an ON that compares columns of both sides. No cross joins, no recursive CTEs, no pg_* names, no information_schema.
 - Reference fact_invoice_line at most {max_scope} times per SELECT and {max_total} times in the whole statement.
-- For text matching use LIKE or ILIKE (a percent sign in the pattern is fine).
+- For text matching use LIKE or ILIKE (a percent sign in the pattern is fine). No regex operators (~, ~*, SIMILAR TO).
+- No TO_CHAR or TO_DATE: use date_trunc, EXTRACT or CAST(... AS date) for dates. Use CASE WHEN ... THEN ... ELSE ... END for conditionals (not IF).
 - Round money to 2 decimals. Name every output column. Resolve relative dates against the as-of date with literal DATE values.
 
 Examples of correct SQL for this schema:
