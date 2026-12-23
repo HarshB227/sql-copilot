@@ -7,6 +7,9 @@ from app.config import settings
 from app.db import make_engine
 
 
+ADVISORY_LOCK_ID = 7421001
+
+
 @pytest.fixture(scope="session")
 def test_engine():
     engine = make_engine(settings.test_database_url)
@@ -17,7 +20,21 @@ def test_engine():
         if os.environ.get("REQUIRE_DB") == "1":
             pytest.fail(f"test database unavailable: {exc}")
         pytest.skip(f"test database unavailable: {exc}")
-    return engine
+    # Serialise concurrent pytest sessions on the shared test database. The lock is
+    # session-level on its own dedicated connection, so tests that open other
+    # connections are unaffected (no self-deadlock).
+    import psycopg
+
+    dsn = settings.test_database_url.replace("postgresql+psycopg://", "postgresql://", 1)
+    lock_conn = psycopg.connect(dsn, autocommit=True)
+    lock_conn.execute("SELECT pg_advisory_lock(%s)", (ADVISORY_LOCK_ID,))
+    try:
+        yield engine
+    finally:
+        try:
+            lock_conn.execute("SELECT pg_advisory_unlock(%s)", (ADVISORY_LOCK_ID,))
+        finally:
+            lock_conn.close()
 
 
 from pathlib import Path
