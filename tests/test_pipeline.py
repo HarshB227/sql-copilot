@@ -638,12 +638,21 @@ def test_screen_lets_combine_questions_through(text):
 
 
 def test_offending_names_falls_back_to_tokens_when_unparsable():
+    import sqlglot
+
     from app.pipeline import _offending_names, _repairable
     from app.validator import validate
 
-    sql = "SELECT TO_CHAR(1), pg_sleep(1)"
-    assert "pg_sleep" in _offending_names(sql)
-    assert not _repairable(validate(sql), sql)
+    denied_sql = "SELECT pg_sleep(1"
+    benign_sql = "SELECT md5(c.country FROM"
+    for sql in (denied_sql, benign_sql):
+        with pytest.raises(sqlglot.errors.SqlglotError):
+            sqlglot.parse_one(sql, read="postgres")
+    assert "pg_sleep" in _offending_names(denied_sql)
+    assert not _repairable(validate(denied_sql), denied_sql)
+    names = _offending_names(benign_sql)
+    assert {"md5", "country"} <= names and not any(n.startswith("pg_") for n in names)
+    assert _repairable(validate(benign_sql), benign_sql)  # syntax block, no denied token: repair allowed
 
 
 def test_benign_validator_block_gets_exactly_one_repair():
