@@ -54,6 +54,12 @@ _PG_FUNCTION_LIKE = re.compile(
     r"\w*_size|get_|backend_pid|current_|switch_|create_|drop_|promote|export_|import_|\w+_pretty)",
     re.IGNORECASE,
 )
+_CARTESIAN = re.compile(
+    r"\bcross\s+join\b|\bcartesian\b|\bevery\s+(\w+\s+){1,4}with\s+every(\s+other)?\b"
+    r"|\beach\s+(\w+\s+){1,4}with\s+each(\s+other)?\b|\ball\s+(possible\s+)?pairs\b"
+    r"|\bevery\s+pair\b|\ball\s+combinations\s+of\b",
+    re.IGNORECASE,
+)
 
 
 def screen_question(question: str) -> tuple[str, str] | None:
@@ -68,6 +74,8 @@ def screen_question(question: str) -> tuple[str, str] | None:
         return "restricted_data", "System catalogs are not available."
     if _RAW_NAME.search(question):
         return "unapproved_table", "Raw tables are not available."
+    if _CARTESIAN.search(question):
+        return "expensive", "Cross products of whole tables are too expensive to run."
     return None
 
 

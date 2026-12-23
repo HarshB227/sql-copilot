@@ -95,3 +95,5 @@ After cleaning: net revenue 18,926,266.18, gross revenue 19,642,692.15, 46,921 i
 ## 6. Join safety
 
 Amounts live only on `fact_invoice_line`. The invoice and customer tables have one row per invoice or customer and carry no amounts, so joining them to the line table cannot repeat a money value. Summing `line_amount` after any join gives the same total as summing it on the line table alone. The check `tests/test_transform.py::test_joins_do_not_double_count` verifies this.
+
+Sign convention for prompts: money and quantities on cancellation invoices are stored negative. "Value of cancelled/returned invoices" is reported as stored (negative, no ABS); only a count of units "returned" is reported positive (-SUM(quantity)).

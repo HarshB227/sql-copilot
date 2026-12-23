@@ -187,3 +187,12 @@ def test_gemini_final_error_leaks_no_prompt_or_key(monkeypatch):
         client.complete_text(secret)
     assert "SECRET" not in str(exc.value) and "AIza" not in str(exc.value)
     assert exc.value.__cause__ is None and len(models.calls) == 3
+
+
+def test_intent_prompt_routes_customer_location_questions_to_free_form():
+    from app.intent import build_intent_prompt
+
+    text = build_intent_prompt("How many customers are based in France?", DEFS)
+    assert "based" in text and "home country" in text
+    assert "dim_customer.country" in text
+    assert "stays on templates" in text

@@ -132,3 +132,14 @@ def test_fewshot_examples_execute_on_the_real_database_and_return_rows(question,
     # Runs against the real copilot database; test_engine only gates on the DB container being up.
     result = Executor(settings.readonly_database_url).run(sql)
     assert result.rows
+
+
+def test_prompt_states_the_cancellation_sign_convention_and_home_country():
+    from app.definitions import load_definitions
+    from app.sqlgen.freeform import build_prompt
+
+    text = build_prompt("What is the total value of cancelled invoices in 2011?", load_definitions())
+    assert "stored as negative" in text
+    assert "do NOT use ABS" in text
+    assert "-SUM(quantity)" in text
+    assert "dim_customer.country is the customer's home country" in text

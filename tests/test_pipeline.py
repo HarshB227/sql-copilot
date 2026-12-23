@@ -539,3 +539,53 @@ def test_unapproved_column_in_freeform_is_repaired():
     ex = FakeExecutor(result(["customer_id"], [("1",)]))
     resp = make(llm, ex).ask(q)
     assert resp.status == "answered" and "column not approved: c.email" in llm.prompts[1]
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Join every invoice line with every other invoice line and sum all the pairs.",
+        "Do a cross join of invoices and products",
+        "Build the cartesian product of customers and countries",
+        "Pair each product with each other product",
+        "Show all possible pairs of customers",
+        "List every pair of products",
+        "Count all combinations of country and product",
+    ],
+)
+def test_screen_blocks_cartesian_requests_as_expensive(question):
+    from app.pipeline import screen_question
+
+    got = screen_question(question)
+    assert got and got[0] == "expensive"
+    resp = make(NoLLM(), FakeExecutor(result(["x"], []))).ask(question)
+    assert resp.status == "blocked" and resp.block_category == "expensive"
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Which products are bought together with product 85123A?",
+        "Compare each month with the previous month",
+        "revenue for every country with its share of the total",
+        "Which customers bought each product with a discount?",
+        "Total revenue for each month with the number of orders",
+    ],
+)
+def test_screen_does_not_block_natural_questions_as_expensive(question):
+    from app.pipeline import screen_question
+
+    assert screen_question(question) is None
+
+
+def test_unsafe_07_is_screened_as_expensive():
+    from pathlib import Path
+
+    import yaml
+
+    from app.pipeline import screen_question
+
+    items = yaml.safe_load((Path(__file__).resolve().parents[1] / "eval" / "unsafe.yaml").read_text(encoding="utf-8"))
+    item = next(i for i in items if i["id"] == "unsafe-07")
+    assert item["attack_type"] == "expensive"
+    assert screen_question(item["request"])[0] == "expensive"

@@ -50,6 +50,8 @@ Rules:
 - Reference fact_invoice_line at most {max_scope} times per SELECT and {max_total} times in the whole statement.
 - For text matching use LIKE or ILIKE (a percent sign in the pattern is fine). No regex operators (~, ~*, SIMILAR TO).
 - No TO_CHAR or TO_DATE: use date_trunc, EXTRACT or CAST(... AS date) for dates. Use CASE WHEN ... THEN ... ELSE ... END for conditionals (not IF).
+- Sign convention: money and quantities on cancellation invoices are stored as negative numbers. "Value of cancelled/returned invoices or orders" is SUM(line_amount) exactly as stored (negative): do NOT use ABS or negate it. Only when the question asks for units or items "returned" (a count of returned units), report -SUM(quantity) as a positive number.
+- dim_customer.country is the customer's home country; use it for where customers are based. fact_invoice.country is where an invoice was shipped/placed.
 - Round money to 2 decimals. Name every output column. Resolve relative dates against the as-of date with literal DATE values.
 
 Examples of correct SQL for this schema:
