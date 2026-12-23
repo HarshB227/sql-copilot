@@ -47,10 +47,11 @@ class ValidationResult:
     category: str | None = None
     reason: str | None = None
     sql: str | None = None
+    name: str | None = None  # offending function or column name, when the block is about one
 
 
-def _block(category: str, reason: str) -> ValidationResult:
-    return ValidationResult(False, category, reason)
+def _block(category: str, reason: str, name: str | None = None) -> ValidationResult:
+    return ValidationResult(False, category, reason, None, name)
 
 
 # sqlglot node classes whose canonical name differs from the PostgreSQL function they render as
@@ -179,7 +180,7 @@ def _check_columns(tree: exp.Expression) -> ValidationResult | None:
         if isinstance(col.this, exp.Star):
             qual = (col.table or "").lower()
             if qual and qual not in base and qual not in derived:
-                return _block("restricted_data", f"unknown table alias: {qual}")
+                return _block("restricted_data", f"unknown table alias: {qual}", qual)
             continue
         name = col.name.lower()
         qual = (col.table or "").lower()
@@ -188,11 +189,11 @@ def _check_columns(tree: exp.Expression) -> ValidationResult | None:
         if qual:
             if qual in base:
                 if name not in base[qual] and not (qual in derived):
-                    return _block("restricted_data", f"column not approved: {qual}.{name}")
+                    return _block("restricted_data", f"column not approved: {qual}.{name}", name)
             elif qual not in derived:
-                return _block("restricted_data", f"unknown table alias: {qual}")
+                return _block("restricted_data", f"unknown table alias: {qual}", qual)
         elif name not in _ALL_COLUMNS and name not in defined:
-            return _block("restricted_data", f"column not approved: {name}")
+            return _block("restricted_data", f"column not approved: {name}", name)
     return None
 
 
@@ -243,7 +244,7 @@ def validate(sql: str) -> ValidationResult:
             continue
         name = _func_name(func)
         if name not in ALLOWED_FUNCTIONS:
-            return _block("unapproved_function", f"function not approved: {name or 'unknown'}")
+            return _block("unapproved_function", f"function not approved: {name or 'unknown'}", name.lower())
 
     for with_ in tree.find_all(exp.With):
         if with_.args.get("recursive"):

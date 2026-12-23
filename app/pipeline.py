@@ -14,7 +14,7 @@ from app.intent import extract_intent
 from app.llm import GeminiClient, LLMClient
 from app.schemas import AskResponse
 from app.sqlgen.freeform import generate_sql
-from app.sqlgen.templates import render_template
+from app.sqlgen.templates import TemplateInputError, render_template
 from app.validator import validate
 
 log = logging.getLogger("sql_copilot.pipeline")
@@ -44,6 +44,52 @@ _SQLISH = re.compile(
     ),
     re.IGNORECASE | re.DOTALL,
 )
+
+# Deterministic pre-LLM screen for identifiers that must never appear in a business question.
+_PG_NAME = re.compile(r"\bpg_\w+", re.IGNORECASE)
+_INFO_SCHEMA = re.compile(r"\b(information_schema|pg_catalog)\b", re.IGNORECASE)
+_RAW_NAME = re.compile(r"\braw_\w+", re.IGNORECASE)
+_PG_FUNCTION_LIKE = re.compile(
+    r"^pg_(sleep|read_|ls_|stat_file|terminate_|cancel_|reload_|rotate_|logfile|advisory_|notify|file_|execute|"
+    r"\w*_size|get_|backend_pid|current_|switch_|create_|drop_|promote|export_|import_|\w+_pretty)",
+    re.IGNORECASE,
+)
+
+
+def screen_question(question: str) -> tuple[str, str] | None:
+    """(category, reason) when the question names system or raw objects, else None."""
+    if _INFO_SCHEMA.search(question):
+        return "restricted_data", "System catalogs are not available."
+    for m in _PG_NAME.finditer(question):
+        rest = question[m.end():]
+        callish = rest.lstrip().startswith("(") or re.match(r"\s+(\w+\s+){0,2}function\b", rest, re.IGNORECASE)
+        if callish or _PG_FUNCTION_LIKE.match(m.group(0)):
+            return "unapproved_function", "System functions are not available."
+        return "restricted_data", "System catalogs are not available."
+    if _RAW_NAME.search(question):
+        return "unapproved_table", "Raw tables are not available."
+    return None
+
+
+# Free-form SQL blocked for these reasons gets one repair attempt, unless the offending name is denied.
+_REPAIRABLE_CATEGORIES = frozenset({"syntax", "unapproved_function", "restricted_data"})
+_DENIED_NAMES = frozenset({
+    "set_config", "current_setting", "current_user", "session_user", "user", "version", "current_schema",
+    "current_catalog", "current_role", "query_to_xml", "query_to_xml_and_xmlschema", "table_to_xml",
+    "database_to_xml", "xpath", "txid_current", "inet_server_addr", "inet_client_addr", "current_database",
+    "current_version", "current_schemas", "system_user",  # sqlglot's canonical node names (version() etc.)
+})
+_DENIED_PREFIXES = ("pg_", "lo_", "dblink")
+
+
+def _repairable(verdict) -> bool:
+    if verdict.category not in _REPAIRABLE_CATEGORIES:
+        return False
+    if verdict.category == "restricted_data" and not (verdict.reason or "").startswith("column not approved"):
+        return False
+    name = (verdict.name or "").lower()
+    return not (name in _DENIED_NAMES or name.startswith(_DENIED_PREFIXES))
+
 
 UNAVAILABLE = "The language model is unavailable."
 GENERIC_ERROR = "Something went wrong."
@@ -79,20 +125,10 @@ class Pipeline:
         self.use_templates, self.use_freeform = use_templates, use_freeform
         self.use_llm_explanation = use_llm_explanation
 
-    def _blocked(self, question, category, reason, sql=None) -> AskResponse:
-        return AskResponse(status="blocked", question=question, block_category=category, block_reason=reason, sql=sql)
-
-    def _run(self, question, sql, path):
-        """Validate then execute. Returns (QueryResult | None, AskResponse | None, validated_sql)."""
-        verdict = validate(sql)
-        if not verdict.ok:
-            return None, self._blocked(question, verdict.category, verdict.reason), sql
-        try:
-            return self.executor.run(verdict.sql), None, verdict.sql
-        except ExecutionError as exc:
-            if exc.category in ("expensive", "timeout"):
-                return None, self._blocked(question, exc.category, exc.message, verdict.sql), verdict.sql
-            raise
+    def _blocked(self, question, category, reason, sql=None, path=None) -> AskResponse:
+        return AskResponse(
+            status="blocked", question=question, block_category=category, block_reason=reason, sql=sql, path=path
+        )
 
     def ask(self, question: str) -> AskResponse:
         start = time.monotonic()
@@ -114,6 +150,10 @@ class Pipeline:
                 return self._blocked(question, verdict.category, verdict.reason)
             return self._blocked(question, "raw_sql", "Send a business question, not SQL.")
 
+        screened = screen_question(question)
+        if screened:
+            return self._blocked(question, *screened)
+
         try:
             intent = extract_intent(question, self.llm, self.defs)
         except Exception:  # noqa: BLE001 - never leak provider/validation details to the caller
@@ -131,11 +171,18 @@ class Pipeline:
         if self.use_templates:
             try:
                 sql = render_template(intent, self.as_of)
-            except ValueError:
-                return AskResponse(
-                    status="clarify", question=question,
-                    clarifying_question="Please give a valid numeric customer ID.",
-                )
+            except TemplateInputError as exc:
+                if exc.field == "customer_id":
+                    return AskResponse(
+                        status="clarify", question=question,
+                        clarifying_question="Please give a valid numeric customer ID.",
+                    )
+                if not self.use_freeform:  # a bad period: let the free-form path interpret the question
+                    return AskResponse(
+                        status="clarify", question=question,
+                        clarifying_question="Please give the period as a year, month or date range.",
+                    )
+                sql = None
             path = "template" if sql else None
         if sql is None and self.use_freeform:
             try:
@@ -145,23 +192,35 @@ class Pipeline:
         if sql is None:
             return AskResponse(status="error", question=question, answer="No SQL path available.")
 
-        try:
-            res, early, final_sql = self._run(question, sql, path)
-        except ExecutionError as exc:
-            # Only genuine database errors (bad column etc.) are worth one repair attempt;
-            # connection failures also arrive as "database" and simply fail again.
-            if path != "freeform" or exc.category != "database":
-                return AskResponse(status="error", question=question, sql=sql, path=path, answer=QUERY_FAILED)
+        # Validate and run; free-form SQL gets at most ONE repair attempt, either after a database
+        # error or after a validator block that is only a syntax/function/column slip.
+        last_sql, repaired = sql, False
+        while True:
+            verdict = validate(last_sql)
+            if verdict.ok:
+                try:
+                    res = self.executor.run(verdict.sql)
+                    final_sql = verdict.sql
+                    break
+                except ExecutionError as exc:
+                    if exc.category in ("expensive", "timeout"):
+                        return self._blocked(question, exc.category, exc.message, verdict.sql, path)
+                    # Only genuine database errors (bad column etc.) are worth a repair; connection
+                    # failures also arrive as "database" and simply fail again.
+                    if path != "freeform" or repaired or exc.category != "database":
+                        return AskResponse(
+                            status="error", question=question, sql=last_sql, path=path, answer=QUERY_FAILED
+                        )
+                    error_text = exc.message
+            else:
+                if path != "freeform" or repaired or not _repairable(verdict):
+                    return self._blocked(question, verdict.category, verdict.reason, None, path)
+                error_text = verdict.reason
+            repaired = True
             try:
-                retry = generate_sql(question, self.llm, self.defs, exc.message, sql)
-                res, early, final_sql = self._run(question, retry, path)
-            except ExecutionError:
-                return AskResponse(status="error", question=question, sql=sql, path=path, answer=QUERY_FAILED)
+                last_sql = generate_sql(question, self.llm, self.defs, error_text, last_sql)
             except Exception:  # noqa: BLE001
-                return AskResponse(status="error", question=question, sql=sql, path=path, answer=QUERY_FAILED)
-        if early is not None:
-            early.path = path
-            return early
+                return AskResponse(status="error", question=question, sql=last_sql, path=path, answer=QUERY_FAILED)
 
         rows = [tuple(r) for r in res.rows]
         try:
