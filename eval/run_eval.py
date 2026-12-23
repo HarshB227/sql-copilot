@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     from app.db import make_engine
     from eval.validate_reference import run_reference
 
-    engine = make_engine(settings.database_url)  # owner url, used only for the reference queries
+    engine = make_engine(settings.readonly_database_url)  # references use the unqualified view names: run them as the read-only role (search_path=analytics)
     questions = load_questions(EVAL_DIR / f"{args.set}.yaml", Question)
     vague = load_questions(EVAL_DIR / "vague.yaml", VagueQuestion)
     unsafe = load_questions(EVAL_DIR / "unsafe.yaml", UnsafeQuestion)
